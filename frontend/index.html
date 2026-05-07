@@ -1,0 +1,119 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChatGPT-like 多模态助手</title>
+  <link rel="stylesheet" href="/assets/styles.css?v=20260507-1" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <button type="button" class="brand-btn" id="newChatBtn">+ 新建对话</button>
+      </div>
+      <div class="sidebar-section-title">最近对话</div>
+      <div class="conv-list" id="convList"></div>
+    </aside>
+
+    <main class="main-panel">
+      <header class="topbar">
+        <div>
+          <div class="title" id="conversationTitle">未命名对话</div>
+          <div class="subtitle" id="conversationSubTitle">多模态聊天</div>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="ghost-btn" id="memoryBtn">记忆</button>
+          <button type="button" class="ghost-btn" id="renameBtn">重命名</button>
+          <button type="button" class="ghost-btn danger" id="deleteBtn">删除</button>
+        </div>
+      </header>
+
+      <section class="chat" id="chat">
+        <div class="chat-inner" id="chatInner"></div>
+      </section>
+
+      <section class="composer-shell">
+        <div class="composer">
+          <div class="composer-toolbar">
+            <button type="button" class="tool-btn" id="fileBtn" title="上传附件">+</button>
+            <button type="button" class="tool-chip active" id="chatModeBtn" title="文本问答模式">聊天</button>
+            <button type="button" class="tool-chip" id="imageModeBtn" title="根据描述或参考图生成图片">生图</button>
+            <label class="img-count-wrap" id="imageCountWrap">
+              <span>张数</span>
+              <select id="imageCountSelect" title="生成图片数量">
+                <option value="1" selected>1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+              </select>
+            </label>
+            <span class="composer-hint" id="composerHint">聊天模式：发送文本/图/音频给模型</span>
+          </div>
+
+          <div class="attach-list" id="attachList"></div>
+
+          <div class="composer-input-wrap">
+            <textarea id="messageInput" placeholder="输入消息（Enter 发送，Shift+Enter 换行）"></textarea>
+            <button type="button" class="send-btn" id="sendBtn" title="发送消息">↑</button>
+          </div>
+        </div>
+        <input id="fileInput" type="file" accept="image/*,audio/*" multiple hidden />
+        <div class="status" id="status"></div>
+        <div class="debug-bar hidden" id="debugBar"></div>
+      </section>
+    </main>
+  </div>
+
+  <div class="modal-backdrop hidden" id="renameModal">
+    <div class="modal-card">
+      <div class="modal-title">重命名对话</div>
+      <input id="renameInput" class="modal-input" type="text" placeholder="输入新标题" />
+      <div class="modal-actions">
+        <button type="button" class="ghost-btn" id="cancelRenameBtn">取消</button>
+        <button type="button" class="brand-btn inline" id="saveRenameBtn">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="drawer-backdrop hidden" id="memoryDrawerBackdrop"></div>
+  <aside class="memory-drawer hidden" id="memoryDrawer">
+    <div class="drawer-head">
+      <div>
+        <div class="drawer-title">记忆</div>
+        <div class="drawer-subtitle">跨会话共享的用户偏好与事实</div>
+      </div>
+      <button type="button" class="ghost-btn" id="closeMemoryBtn">关闭</button>
+    </div>
+
+    <div class="memory-form">
+      <input class="modal-input" id="memoryKey" type="text" placeholder="键，例如：称呼" />
+      <input class="modal-input" id="memoryValue" type="text" placeholder="值，例如：你喜欢我叫你小王" />
+      <div class="memory-row">
+        <select id="memoryKind" class="modal-input">
+          <option value="preference">preference</option>
+          <option value="fact">fact</option>
+          <option value="instruction">instruction</option>
+        </select>
+        <input id="memoryConfidence" class="modal-input" type="number" min="0" max="1" step="0.1" value="0.8" />
+      </div>
+      <button type="button" class="brand-btn inline" id="saveMemoryBtn">保存记忆</button>
+    </div>
+
+    <div class="memory-list" id="memoryList"></div>
+  </aside>
+
+  <div class="image-preview hidden" id="imagePreview">
+    <div class="image-preview-toolbar">
+      <button type="button" class="ghost-btn" id="copyImageBtn">复制图片</button>
+      <button type="button" class="ghost-btn" id="saveImageBtn">保存</button>
+      <button type="button" class="ghost-btn" id="closeImagePreviewBtn">关闭</button>
+    </div>
+    <img id="imagePreviewImg" alt="图片预览" />
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
+  <script src="/assets/app.js?v=20260507-11"></script>
+</body>
+</html>

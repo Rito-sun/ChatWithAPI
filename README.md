@@ -1,0 +1,27 @@
+﻿# 类 ChatGPT 多模态聊天应用
+
+## 运行方式
+
+1. 复制 `.env.example` 为 `.env`
+2. 配置你自己的 OpenAI 兼容 API 参数
+3. 安装依赖：
+
+```bash
+pip install -r requirements.txt
+```
+
+4. 启动后端：
+
+```bash
+uvicorn backend.app.main:app --reload
+```
+
+5. 打开浏览器访问 `http://127.0.0.1:8000`
+
+## 功能
+
+- 会话列表
+- 新建对话
+- 多模态输入：文本、图片、音频
+- SQLite 消息持久化
+- OpenAI 兼容 API 适配层

@@ -1,0 +1,439 @@
+﻿import json
+import re
+import time
+from base64 import b64decode
+from io import BytesIO
+
+import tiktoken
+from openai import APITimeoutError, OpenAI, RateLimitError
+
+from .config import settings
+
+client = OpenAI(api_key=settings.openai_api_key, base_url=settings.openai_base_url)
+
+_VALID_KINDS = {"preference", "fact", "instruction"}
+
+
+def _get_encoder(model_name: str):
+    try:
+        return tiktoken.encoding_for_model(model_name)
+    except Exception:
+        return tiktoken.get_encoding("cl100k_base")
+
+
+def _message_text_for_token_count(content):
+    if isinstance(content, str):
+        return content
+    parts = []
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        part_type = item.get("type")
+        if part_type == "text":
+            parts.append(str(item.get("text", "")))
+        elif part_type == "image_url":
+            parts.append("[image]")
+        elif part_type == "image":
+            parts.append("[generated_image]")
+        elif part_type == "input_audio":
+            parts.append("[audio]")
+    return "\n".join(parts)
+
+
+def estimate_messages_tokens(messages: list[dict], model_name: str | None = None) -> int:
+    encoder = _get_encoder(model_name or settings.openai_model)
+    total = 0
+    for msg in messages:
+        total += 6
+        total += len(encoder.encode(msg.get("role", "")))
+        total += len(encoder.encode(_message_text_for_token_count(msg.get("content", ""))))
+    total += 3
+    return total
+
+
+def build_user_content(text: str, attachments: list[dict]):
+    content = []
+    if text.strip():
+        content.append({"type": "text", "text": text})
+
+    for item in attachments:
+        t = item.get("type")
+        if t == "image_url":
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": item["url"],
+                        "detail": item.get("detail", "low"),
+                    },
+                }
+            )
+        elif t == "image":
+            image_data = item.get("image") or {}
+            content.append(
+                {
+                    "type": "image",
+                    "image": {
+                        "b64_json": image_data.get("b64_json", ""),
+                        "mime_type": image_data.get("mime_type", "image/png"),
+                    },
+                }
+            )
+        elif t == "input_audio":
+            content.append(
+                {
+                    "type": "input_audio",
+                    "input_audio": {
+                        "data": item["data"],
+                        "format": item.get("format", "wav"),
+                    },
+                }
+            )
+    return content
+
+
+def serialize_content(content):
+    if isinstance(content, str):
+        return content
+    serialized = []
+    for item in content:
+        if not isinstance(item, dict) and hasattr(item, "model_dump"):
+            item = item.model_dump()
+        if isinstance(item, dict) and item.get("type") == "image":
+            serialized.append({"type": "text", "text": "[generated_image]"})
+            continue
+        serialized.append(item)
+    return serialized
+
+
+def build_memory_system_prompt(memories: list[dict]) -> str:
+    if not memories:
+        return settings.system_prompt
+
+    lines = [settings.system_prompt, "", "已知用户长期记忆："]
+    for item in memories:
+        lines.append(f"- {item['key']}: {item['value']} ({item['kind']})")
+    return "\n".join(lines)
+
+
+def build_context_messages(
+    history_messages: list[dict],
+    user_content: list[dict],
+    memories: list[dict],
+    summary_text: str,
+    recent_messages_keep: int,
+):
+    system_prompt = build_memory_system_prompt(memories)
+    messages = [{"role": "system", "content": system_prompt}]
+
+    if summary_text.strip():
+        messages.append(
+            {
+                "role": "system",
+                "content": f"以下是更早历史对话摘要，请在回答时继承其关键信息：\n{summary_text.strip()}",
+            }
+        )
+
+    recent_history = history_messages[-recent_messages_keep:] if recent_messages_keep > 0 else []
+    for msg in recent_history:
+        messages.append({"role": msg["role"], "content": serialize_content(msg["content"])})
+
+    messages.append({"role": "user", "content": user_content})
+    return messages
+
+
+def trim_history_to_budget(
+    history_messages: list[dict],
+    user_content: list[dict],
+    memories: list[dict],
+    summary_text: str,
+    max_prompt_tokens: int,
+    recent_messages_keep: int,
+):
+    keep = max(0, recent_messages_keep)
+    while keep >= 0:
+        candidate = build_context_messages(
+            history_messages=history_messages,
+            user_content=user_content,
+            memories=memories,
+            summary_text=summary_text,
+            recent_messages_keep=keep,
+        )
+        tokens = estimate_messages_tokens(candidate)
+        if tokens <= max_prompt_tokens:
+            return candidate, keep, tokens
+        keep -= 1
+
+    candidate = build_context_messages(
+        history_messages=[],
+        user_content=user_content,
+        memories=memories,
+        summary_text=summary_text,
+        recent_messages_keep=0,
+    )
+    tokens = estimate_messages_tokens(candidate)
+    return candidate, 0, tokens
+
+
+def ask_model_with_messages(messages: list[dict]) -> str:
+    resp = client.chat.completions.create(
+        model=settings.openai_model,
+        messages=messages,
+    )
+    return resp.choices[0].message.content or ""
+
+
+def stream_model_with_messages(messages: list[dict]):
+    stream = client.chat.completions.create(
+        model=settings.openai_model,
+        messages=messages,
+        stream=True,
+    )
+    for chunk in stream:
+        if not getattr(chunk, "choices", None):
+            continue
+        delta = chunk.choices[0].delta
+        text = getattr(delta, "content", None)
+        if text:
+            yield text
+
+
+def _extract_first_image_bytes(attachments: list[dict] | None):
+    if not attachments:
+        return None
+    for item in attachments:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") != "image_url":
+            continue
+        url = str(item.get("url", ""))
+        if not url.startswith("data:"):
+            continue
+        parts = url.split(",", 1)
+        if len(parts) != 2:
+            continue
+        try:
+            raw = b64decode(parts[1])
+        except Exception:
+            continue
+        bio = BytesIO(raw)
+        bio.name = "reference.png"
+        return bio
+    return None
+
+
+def generate_image(
+    prompt: str,
+    size: str = "1024x1024",
+    quality: str = "standard",
+    style: str = "vivid",
+    n: int = 1,
+    attachments: list[dict] | None = None,
+):
+    n = max(1, min(4, int(n or 1)))
+    images = []
+    last_exc = None
+    ref_image = _extract_first_image_bytes(attachments)
+    timeout_seconds = 180
+
+    def _call_once():
+        if ref_image is not None:
+            ref_image.seek(0)
+            return client.images.edit(
+                model=settings.openai_image_model,
+                image=ref_image,
+                prompt=prompt,
+                size="1024x1024",
+                timeout=timeout_seconds,
+            )
+        return client.images.generate(
+            model=settings.openai_image_model,
+            prompt=prompt,
+            size=size,
+            quality=quality,
+            style=style,
+            n=n,
+            timeout=timeout_seconds,
+        )
+
+    for attempt in range(4):
+        try:
+            if ref_image is not None:
+                raw_images = []
+                for _ in range(n):
+                    resp = _call_once()
+                    if getattr(resp, "data", None):
+                        raw_images.append(resp.data[0])
+            else:
+                resp = _call_once()
+                raw_images = list(getattr(resp, "data", []) or [])
+
+            images = []
+            for image in raw_images:
+                b64 = getattr(image, "b64_json", None)
+                url = getattr(image, "url", None)
+                if not b64 and not url:
+                    continue
+                images.append(
+                    {
+                        "type": "image",
+                        "image": {
+                            "b64_json": b64,
+                            "url": url,
+                            "mime_type": "image/png",
+                        },
+                    }
+                )
+            if images:
+                break
+        except (RateLimitError, APITimeoutError) as exc:
+            last_exc = exc
+            if attempt == 3:
+                raise
+            time.sleep(2 ** attempt)
+
+    if last_exc and not images:
+        raise last_exc
+
+    return images
+
+def ask_model(history_messages: list[dict], user_content: list[dict], memories: list[dict] | None = None) -> str:
+    messages = [{"role": "system", "content": build_memory_system_prompt(memories or [])}]
+    for msg in history_messages:
+        messages.append({"role": msg["role"], "content": serialize_content(msg["content"])})
+    messages.append({"role": "user", "content": user_content})
+    return ask_model_with_messages(messages)
+
+
+def summarize_history(
+    summary_text: str,
+    older_history_messages: list[dict],
+    memories: list[dict],
+):
+    if not older_history_messages:
+        return summary_text
+
+    summary_seed = summary_text.strip() or "(暂无历史摘要)"
+    compact_history = []
+    for msg in older_history_messages:
+        role = msg.get("role", "user")
+        text = _message_text_for_token_count(serialize_content(msg.get("content", "")))
+        compact_history.append(f"{role}: {text}")
+
+    system_prompt = (
+        "你是对话摘要器。请将历史对话压缩为结构化摘要，保留用户目标、约束、偏好、"
+        "已确认事实、关键结论和未完成事项。不要编造。"
+    )
+    user_prompt = (
+        f"已有历史摘要:\n{summary_seed}\n\n"
+        f"新增待压缩历史:\n{chr(10).join(compact_history)}\n\n"
+        "请输出更新后的精炼摘要，控制在 300-500 中文字。"
+    )
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    return ask_model_with_messages(messages)
+
+
+def _extract_json_blob(text: str):
+    text = text.strip()
+    if not text:
+        return None
+
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    fence_match = re.search(r"```(?:json)?\s*(\[.*?\]|\{.*?\})\s*```", text, re.S)
+    if fence_match:
+        try:
+            return json.loads(fence_match.group(1))
+        except json.JSONDecodeError:
+            return None
+
+    bracket_match = re.search(r"(\[\s*\{.*\}\s*\])", text, re.S)
+    if bracket_match:
+        try:
+            return json.loads(bracket_match.group(1))
+        except json.JSONDecodeError:
+            return None
+
+    return None
+
+
+def _normalize_candidates(raw, min_confidence: float):
+    if isinstance(raw, dict):
+        raw = raw.get("memories", [])
+    if not isinstance(raw, list):
+        return []
+
+    out = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key", "")).strip()
+        value = str(item.get("value", "")).strip()
+        kind = str(item.get("kind", "fact")).strip().lower()
+        try:
+            confidence = float(item.get("confidence", 0.0))
+        except (TypeError, ValueError):
+            confidence = 0.0
+
+        if not key or not value:
+            continue
+        if kind not in _VALID_KINDS:
+            kind = "fact"
+        if confidence < min_confidence:
+            continue
+
+        out.append(
+            {
+                "key": key[:80],
+                "value": value[:280],
+                "kind": kind,
+                "confidence": min(1.0, max(0.0, confidence)),
+            }
+        )
+    return out
+
+
+def suggest_memories_from_turn(
+    user_text: str,
+    assistant_text: str,
+    existing_memories: list[dict],
+    max_items: int,
+    min_confidence: float,
+):
+    if not user_text.strip():
+        return []
+
+    existing_keys = [m.get("key", "") for m in existing_memories if m.get("key")]
+    system_prompt = (
+        "你是记忆抽取器。根据本轮用户输入和助手回复，提取适合长期保存的用户记忆。"
+        "只提取稳定偏好、长期事实或固定指令，不要提取临时任务。"
+        "输出必须是 JSON 数组，每项字段为 key,value,kind,confidence。"
+        "kind 只能是 preference/fact/instruction，confidence 范围 0-1。"
+        "如果没有可提取记忆，输出 []。"
+    )
+
+    user_prompt = (
+        f"已有记忆键: {existing_keys}\n"
+        f"用户输入: {user_text}\n"
+        f"助手回复: {assistant_text}\n"
+        f"最多输出 {max_items} 条记忆。"
+    )
+
+    resp = client.chat.completions.create(
+        model=settings.openai_model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    )
+    raw_text = resp.choices[0].message.content or "[]"
+    raw_json = _extract_json_blob(raw_text)
+    candidates = _normalize_candidates(raw_json, min_confidence)
+    return candidates[:max_items]
