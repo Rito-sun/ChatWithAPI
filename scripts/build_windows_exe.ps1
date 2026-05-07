@@ -49,7 +49,9 @@ if not exist .env (
   copy .env.example .env >nul
 )
 echo Starting server at http://127.0.0.1:8000
-"@ + "`r`n" + "start \"\" http://127.0.0.1:8000`r`n" + "$OutName.exe`r`n"
+start "" http://127.0.0.1:8000
+$OutName.exe
+"@
 
 Set-Content -Path "$releaseDir\\start.bat" -Value $runBat -Encoding ascii
 
