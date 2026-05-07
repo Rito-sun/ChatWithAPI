@@ -286,7 +286,9 @@ def generate_image(
                 )
             if images:
                 break
-        except (RateLimitError, APITimeoutError) as exc:
+        except APITimeoutError:
+            raise
+        except RateLimitError as exc:
             last_exc = exc
             if attempt == 3:
                 raise
