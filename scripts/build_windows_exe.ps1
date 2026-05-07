@@ -51,6 +51,12 @@ if not exist .env (
 echo Starting server at http://127.0.0.1:8000
 start "" http://127.0.0.1:8000
 $OutName.exe
+if errorlevel 1 (
+  echo.
+  echo Application exited with errorlevel %errorlevel%
+  echo Press any key to close this window...
+  pause >nul
+)
 "@
 
 Set-Content -Path "$releaseDir\\start.bat" -Value $runBat -Encoding ascii

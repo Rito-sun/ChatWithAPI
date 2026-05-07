@@ -18,7 +18,17 @@ def _get_encoder(model_name: str):
     try:
         return tiktoken.encoding_for_model(model_name)
     except Exception:
-        return tiktoken.get_encoding("cl100k_base")
+        try:
+            return tiktoken.get_encoding("cl100k_base")
+        except Exception:
+            return None
+
+
+def _rough_token_estimate(text: str) -> int:
+    if not text:
+        return 0
+    # 当 tiktoken 在打包环境不可用时的保守兜底估算。
+    return max(1, len(text) // 3)
 
 
 def _message_text_for_token_count(content):
@@ -45,8 +55,14 @@ def estimate_messages_tokens(messages: list[dict], model_name: str | None = None
     total = 0
     for msg in messages:
         total += 6
-        total += len(encoder.encode(msg.get("role", "")))
-        total += len(encoder.encode(_message_text_for_token_count(msg.get("content", ""))))
+        role_text = str(msg.get("role", ""))
+        content_text = _message_text_for_token_count(msg.get("content", ""))
+        if encoder is None:
+            total += _rough_token_estimate(role_text)
+            total += _rough_token_estimate(content_text)
+        else:
+            total += len(encoder.encode(role_text))
+            total += len(encoder.encode(content_text))
     total += 3
     return total
 

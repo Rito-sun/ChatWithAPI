@@ -1,5 +1,6 @@
 ﻿from pathlib import Path
 import json
+import sys
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -341,6 +342,28 @@ def stream_message(conversation_id: str, req: SendMessageReq):
                 yield f"data: {json.dumps({'delta': token}, ensure_ascii=False)}\n\n"
             final_text = "".join(full)
             db.add_message(conversation_id, "assistant", final_text)
+
+            if settings.auto_memory_enabled:
+                try:
+                    user_text = _extract_text_from_user_content(user_content)
+                    candidates = suggest_memories_from_turn(
+                        user_text=user_text,
+                        assistant_text=final_text,
+                        existing_memories=user_memories,
+                        max_items=settings.auto_memory_max_items,
+                        min_confidence=settings.auto_memory_min_confidence,
+                    )
+                    for item in candidates:
+                        db.create_memory(
+                            user_id=req.user_id,
+                            key=item["key"],
+                            value=item["value"],
+                            kind=item["kind"],
+                            confidence=item["confidence"],
+                        )
+                except Exception:
+                    pass
+
             yield f"event: done\ndata: {json.dumps({'ok': True})}\n\n"
         except Exception as exc:
             err = f"{type(exc).__name__}: {exc}"
@@ -393,7 +416,18 @@ def generate_conversation_image(conversation_id: str, req: GenerateImageReq):
     }
 
 
-frontend_dir = Path(__file__).resolve().parents[2] / "frontend"
+def _frontend_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        meipass_dir = Path(getattr(sys, "_MEIPASS", exe_dir))
+        for candidate in (exe_dir / "frontend", meipass_dir / "frontend"):
+            if candidate.exists():
+                return candidate
+        return exe_dir / "frontend"
+    return Path(__file__).resolve().parents[2] / "frontend"
+
+
+frontend_dir = _frontend_dir()
 app.mount("/assets", StaticFiles(directory=frontend_dir), name="assets")
 
 

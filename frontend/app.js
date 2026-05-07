@@ -686,6 +686,23 @@ async function api(path, options = {}) {
   return res.json();
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitBackendReady(maxAttempts = 40, intervalMs = 500) {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    try {
+      const res = await fetch("/api/health", { cache: "no-store" });
+      if (res.ok) return true;
+    } catch (_) {
+      // ignore and retry
+    }
+    await sleep(intervalMs);
+  }
+  return false;
+}
+
 async function refreshConversations() {
   state.conversations = await api("/api/conversations");
   if (state.currentConversationId && !state.conversations.some((c) => c.id === state.currentConversationId)) {
@@ -833,7 +850,7 @@ function appendUserMessagePreview(text, attachments) {
 }
 
 function createStreamingAssistantNode() {
-  const node = createTextMessageNode("assistant", "", { withAssistantControls: false });
+  const node = createTextMessageNode("assistant", "正在思考...", { withAssistantControls: false });
   node.dataset.streaming = "1";
   el.chatInner.appendChild(node);
   el.chat.scrollTop = el.chat.scrollHeight;
@@ -943,6 +960,28 @@ function isAbortError(err) {
   return err?.name === "AbortError";
 }
 
+function waitWithAbort(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      cleanup();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    const cleanup = () => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 function syncSendButtonUI() {
   if (state.sending) {
     el.sendBtn.textContent = "■";
@@ -1040,7 +1079,13 @@ async function generateImageFromComposer() {
   state.attachments = [];
   renderAttachments();
 
+  let requestStarted = false;
   try {
+    pendingNode.textContent = `即将生成 ${state.imageOptions.n} 张图片，点击停止可取消`;
+    await waitWithAbort(800, state.abortController?.signal);
+    pendingNode.textContent = `正在生成 ${state.imageOptions.n} 张图片...`;
+    requestStarted = true;
+
     await api(`/api/conversations/${conversationId}/image`, {
       method: "POST",
       signal: state.abortController?.signal,
@@ -1060,7 +1105,7 @@ async function generateImageFromComposer() {
     setStatus("");
   } catch (e) {
     if (isAbortError(e)) {
-      pendingNode.textContent = "已停止图片生成";
+      pendingNode.textContent = requestStarted ? "已停止图片生成" : "已取消（未发起生成）";
       return;
     }
     pendingNode.textContent = `生成失败: ${e.message}`;
@@ -1174,6 +1219,11 @@ document.addEventListener("keydown", (e) => {
 });
 
 (async function init() {
+  const ready = await waitBackendReady();
+  if (!ready) {
+    setStatus("后端启动中，请稍后重试。");
+    return;
+  }
   syncModeUI();
   await refreshConversations();
   await refreshMemories();
