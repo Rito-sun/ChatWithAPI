@@ -594,6 +594,13 @@ textarea:focus { border-color: rgba(17,17,17,0.25); }
   height: auto;
   border-radius: 12px;
   box-shadow: 0 12px 40px rgba(0,0,0,0.45);
+  transition: transform 0.08s linear;
+  transform-origin: center center;
+  cursor: grab;
+  user-select: none;
+}
+.image-preview img.dragging {
+  cursor: grabbing;
 }
 
 @media (max-width: 920px) {

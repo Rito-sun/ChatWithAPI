@@ -11,6 +11,14 @@ const state = {
   sending: false,
   sendingKind: null,
   abortController: null,
+  imagePreviewScale: 1,
+  imagePreviewOffsetX: 0,
+  imagePreviewOffsetY: 0,
+  imagePreviewDragging: false,
+  imagePreviewDragStartX: 0,
+  imagePreviewDragStartY: 0,
+  imagePreviewDragBaseX: 0,
+  imagePreviewDragBaseY: 0,
   imageOptions: {
     size: "1024x1024",
     quality: "standard",
@@ -149,13 +157,67 @@ function getFileNameFromImageSrc(src) {
 
 function openImagePreview(src) {
   if (!src) return;
+  state.imagePreviewScale = 1;
+  state.imagePreviewOffsetX = 0;
+  state.imagePreviewOffsetY = 0;
+  state.imagePreviewDragging = false;
   el.imagePreviewImg.src = src;
+  applyImagePreviewTransform();
   el.imagePreview.classList.remove("hidden");
 }
 
 function closeImagePreview() {
   el.imagePreview.classList.add("hidden");
   el.imagePreviewImg.src = "";
+  state.imagePreviewScale = 1;
+  state.imagePreviewOffsetX = 0;
+  state.imagePreviewOffsetY = 0;
+  state.imagePreviewDragging = false;
+  applyImagePreviewTransform();
+}
+
+function applyImagePreviewTransform() {
+  el.imagePreviewImg.style.transform = `translate(${state.imagePreviewOffsetX}px, ${state.imagePreviewOffsetY}px) scale(${state.imagePreviewScale})`;
+}
+
+function applyImagePreviewScale(scale) {
+  const clamped = Math.max(0.2, Math.min(5, scale));
+  state.imagePreviewScale = clamped;
+  if (clamped <= 1) {
+    state.imagePreviewOffsetX = 0;
+    state.imagePreviewOffsetY = 0;
+  }
+  applyImagePreviewTransform();
+}
+
+function zoomImagePreviewByWheel(deltaY) {
+  const factor = deltaY > 0 ? 0.9 : 1.1;
+  applyImagePreviewScale(state.imagePreviewScale * factor);
+}
+
+function startImagePreviewDrag(clientX, clientY) {
+  if (state.imagePreviewScale <= 1) return;
+  state.imagePreviewDragging = true;
+  state.imagePreviewDragStartX = clientX;
+  state.imagePreviewDragStartY = clientY;
+  state.imagePreviewDragBaseX = state.imagePreviewOffsetX;
+  state.imagePreviewDragBaseY = state.imagePreviewOffsetY;
+  el.imagePreviewImg.classList.add("dragging");
+}
+
+function moveImagePreviewDrag(clientX, clientY) {
+  if (!state.imagePreviewDragging) return;
+  const dx = clientX - state.imagePreviewDragStartX;
+  const dy = clientY - state.imagePreviewDragStartY;
+  state.imagePreviewOffsetX = state.imagePreviewDragBaseX + dx;
+  state.imagePreviewOffsetY = state.imagePreviewDragBaseY + dy;
+  applyImagePreviewTransform();
+}
+
+function stopImagePreviewDrag() {
+  if (!state.imagePreviewDragging) return;
+  state.imagePreviewDragging = false;
+  el.imagePreviewImg.classList.remove("dragging");
 }
 
 async function fetchImageBlob(src) {
@@ -1050,8 +1112,27 @@ el.closeImagePreviewBtn.onclick = closeImagePreview;
 el.saveImageBtn.onclick = saveCurrentPreviewImage;
 el.copyImageBtn.onclick = copyCurrentPreviewImage;
 el.imagePreview.onclick = (e) => {
-  if (e.target === el.imagePreview) closeImagePreview();
+  if (e.target === el.imagePreview && !state.imagePreviewDragging) closeImagePreview();
 };
+el.imagePreviewImg.addEventListener("wheel", (e) => {
+  if (el.imagePreview.classList.contains("hidden")) return;
+  e.preventDefault();
+  zoomImagePreviewByWheel(e.deltaY);
+}, { passive: false });
+el.imagePreviewImg.ondblclick = () => applyImagePreviewScale(1);
+el.imagePreviewImg.addEventListener("mousedown", (e) => {
+  if (el.imagePreview.classList.contains("hidden")) return;
+  if (e.button !== 0) return;
+  e.preventDefault();
+  startImagePreviewDrag(e.clientX, e.clientY);
+});
+document.addEventListener("mousemove", (e) => {
+  if (!state.imagePreviewDragging) return;
+  moveImagePreviewDrag(e.clientX, e.clientY);
+});
+document.addEventListener("mouseup", () => {
+  stopImagePreviewDrag();
+});
 el.sendBtn.onclick = submitComposer;
 el.fileBtn.onclick = () => {
   el.fileInput.accept = "image/*,audio/*";
