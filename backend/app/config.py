@@ -1,9 +1,18 @@
-﻿import os
+import os
+import sys
 from pathlib import Path
+
 from dotenv import load_dotenv
 
-# 固定读取项目根目录的 .env，避免因启动目录不同导致配置丢失。
-dotenv_path = Path(__file__).resolve().parents[2] / ".env"
+
+def _runtime_root() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[2]
+
+
+runtime_root = _runtime_root()
+dotenv_path = runtime_root / ".env"
 load_dotenv(dotenv_path=dotenv_path, encoding="utf-8-sig")
 
 
@@ -19,7 +28,7 @@ class Settings:
     openai_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     openai_image_model = os.getenv("OPENAI_IMAGE_MODEL", "gpt-image-2")
     system_prompt = os.getenv("SYSTEM_PROMPT", "You are a helpful multimodal assistant.")
-    database_path = os.getenv("DATABASE_PATH", "./chat.db")
+    database_path = os.getenv("DATABASE_PATH", str(runtime_root / "chat.db"))
     host = os.getenv("HOST", "127.0.0.1")
     port = int(os.getenv("PORT", "8000"))
 

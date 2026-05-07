@@ -25,3 +25,9 @@ uvicorn backend.app.main:app --reload
 - 多模态输入：文本、图片、音频
 - SQLite 消息持久化
 - OpenAI 兼容 API 适配层
+
+## Windows 可执行版（无 Python / 无 IDE）
+
+如果要给没有开发环境的电脑使用，请看：
+
+- `docs/windows_exe_release.md`
