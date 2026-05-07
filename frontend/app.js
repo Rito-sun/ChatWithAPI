@@ -806,14 +806,25 @@ async function deleteMemory(id) {
 async function fileToAttachment(file) {
   const isImage = file.type.startsWith("image/");
   const isAudio = file.type.startsWith("audio/");
-  const base64 = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
+  const lowerName = (file.name || "").toLowerCase();
+  const isTxt = lowerName.endsWith(".txt") || file.type === "text/plain";
+  const isMarkdown = lowerName.endsWith(".md") || lowerName.endsWith(".markdown") || file.type === "text/markdown";
+  const isCsv = lowerName.endsWith(".csv") || file.type === "text/csv";
+  const isJson = lowerName.endsWith(".json") || file.type === "application/json";
+  const isXlsx = lowerName.endsWith(".xlsx")
+    || file.type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  const isPdf = lowerName.endsWith(".pdf") || file.type === "application/pdf";
+  const isDoc = lowerName.endsWith(".doc") || file.type === "application/msword";
+  const isDocx = lowerName.endsWith(".docx")
+    || file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
   if (isImage) {
+    const base64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
     return {
       type: "image_url",
       url: base64,
@@ -823,6 +834,12 @@ async function fileToAttachment(file) {
   }
 
   if (isAudio) {
+    const base64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
     const pure = String(base64).split(",")[1] || "";
     const format = file.name.split(".").pop()?.toLowerCase() || "wav";
     return {
@@ -830,6 +847,38 @@ async function fileToAttachment(file) {
       data: `data:;base64,${pure}`,
       format,
       name: file.name,
+    };
+  }
+
+  if (isTxt || isMarkdown || isCsv || isJson) {
+    const text = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = reject;
+      reader.readAsText(file, "utf-8");
+    });
+    return {
+      type: "file_text",
+      name: file.name,
+      text: text.slice(0, 12000),
+      mime: file.type || (
+        isMarkdown ? "text/markdown" : (isCsv ? "text/csv" : (isJson ? "application/json" : "text/plain"))
+      ),
+    };
+  }
+
+  if (isPdf || isDoc || isDocx || isXlsx) {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    return {
+      type: "file_blob",
+      name: file.name,
+      mime: file.type || "",
+      data: dataUrl,
     };
   }
 
@@ -1023,7 +1072,7 @@ async function sendChatMessage() {
   setDebug(null);
 
   const conversationId = state.currentConversationId;
-  const attachmentsForSend = state.attachments.map(({ name, ...rest }) => rest);
+  const attachmentsForSend = state.attachments.map((item) => ({ ...item }));
   const attachmentsForPreview = [...state.attachments];
   let assistantNode = null;
   let partialText = "";
@@ -1071,7 +1120,7 @@ async function generateImageFromComposer() {
   setStatus("");
   setDebug(null);
   const conversationId = state.currentConversationId;
-  const attachmentsForSend = state.attachments.map(({ name, ...rest }) => rest);
+  const attachmentsForSend = state.attachments.map((item) => ({ ...item }));
   const attachmentsForPreview = [...state.attachments];
   appendUserMessagePreview(`生成图片（${state.imageOptions.n}张）：${prompt}`, attachmentsForPreview);
   const pendingNode = createImagePendingNode();
@@ -1114,9 +1163,12 @@ async function generateImageFromComposer() {
   }
 }
 
-async function submitComposer() {
+async function submitComposer(options = {}) {
+  const allowStopWhenSending = options.allowStopWhenSending !== false;
   if (state.sending) {
-    stopCurrentRequest();
+    if (allowStopWhenSending) {
+      stopCurrentRequest();
+    }
     return;
   }
   if (state.mode === "image") {
@@ -1178,9 +1230,9 @@ document.addEventListener("mousemove", (e) => {
 document.addEventListener("mouseup", () => {
   stopImagePreviewDrag();
 });
-el.sendBtn.onclick = submitComposer;
+el.sendBtn.onclick = () => submitComposer({ allowStopWhenSending: true });
 el.fileBtn.onclick = () => {
-  el.fileInput.accept = "image/*,audio/*";
+  el.fileInput.accept = "image/*,audio/*,.pdf,.doc,.docx,.txt,.md,.markdown,.csv,.xlsx,.json,text/plain,text/markdown,text/csv,application/json,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   el.fileInput.click();
 };
 el.chatModeBtn.onclick = () => setMode("chat");
@@ -1190,9 +1242,10 @@ el.imageCountSelect.onchange = () => {
   state.imageOptions.n = Number.isFinite(n) ? Math.max(1, Math.min(4, n)) : 1;
 };
 el.messageInput.addEventListener("keydown", async (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
-    await submitComposer();
+    await submitComposer({ allowStopWhenSending: false });
   }
 });
 

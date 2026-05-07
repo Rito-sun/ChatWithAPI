@@ -1,6 +1,7 @@
 param(
     [string]$PythonExe = ".venv\\Scripts\\python.exe",
-    [string]$OutName = "chatgpt_like_app"
+    [string]$OutName = "chatgpt_like_app",
+    [switch]$KillRunning = $true
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,8 +34,26 @@ if (Test-Path "$OutName.spec") {
   backend/run_exe.py
 
 $releaseDir = "release\\$OutName"
+
+if ($KillRunning) {
+    Get-Process -Name $OutName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
+}
+
 if (Test-Path $releaseDir) {
-    Remove-Item -Recurse -Force $releaseDir
+    $removed = $false
+    for ($i = 0; $i -lt 5; $i++) {
+        try {
+            Remove-Item -Recurse -Force $releaseDir -ErrorAction Stop
+            $removed = $true
+            break
+        } catch {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    if (-not $removed -and (Test-Path $releaseDir)) {
+        throw "Failed to clean release dir: $releaseDir. Please close running app windows and try again."
+    }
 }
 New-Item -ItemType Directory -Path $releaseDir | Out-Null
 

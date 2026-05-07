@@ -24,7 +24,9 @@ def _as_bool(value: str, default: bool = False) -> bool:
 
 class Settings:
     openai_api_key = os.getenv("OPENAI_API_KEY", "")
+    openai_image_api_key = os.getenv("OPENAI_IMAGE_API_KEY", openai_api_key)
     openai_base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    openai_image_base_url = os.getenv("OPENAI_IMAGE_BASE_URL", openai_base_url)
     openai_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     openai_image_model = os.getenv("OPENAI_IMAGE_MODEL", "gpt-image-2")
     system_prompt = os.getenv("SYSTEM_PROMPT", "You are a helpful multimodal assistant.")

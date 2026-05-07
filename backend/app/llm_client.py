@@ -3,6 +3,7 @@ import re
 import time
 from base64 import b64decode
 from io import BytesIO
+from zipfile import ZipFile
 
 import tiktoken
 from openai import APITimeoutError, OpenAI, RateLimitError
@@ -10,8 +11,10 @@ from openai import APITimeoutError, OpenAI, RateLimitError
 from .config import settings
 
 client = OpenAI(api_key=settings.openai_api_key, base_url=settings.openai_base_url)
+image_client = OpenAI(api_key=settings.openai_image_api_key, base_url=settings.openai_image_base_url)
 
 _VALID_KINDS = {"preference", "fact", "instruction"}
+_FILE_TEXT_MAX_CHARS = 12000
 
 
 def _get_encoder(model_name: str):
@@ -48,6 +51,123 @@ def _message_text_for_token_count(content):
         elif part_type == "input_audio":
             parts.append("[audio]")
     return "\n".join(parts)
+
+
+def _decode_data_url_bytes(data_url: str):
+    if not data_url.startswith("data:"):
+        return None
+    parts = data_url.split(",", 1)
+    if len(parts) != 2:
+        return None
+    try:
+        return b64decode(parts[1])
+    except Exception:
+        return None
+
+
+def _decode_text_bytes(raw: bytes):
+    if not raw:
+        return ""
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "utf-16"):
+        try:
+            return raw.decode(enc)
+        except Exception:
+            continue
+    return raw.decode("latin-1", errors="ignore")
+
+
+def _extract_docx_text(raw: bytes):
+    try:
+        with ZipFile(BytesIO(raw)) as zf:
+            xml = zf.read("word/document.xml").decode("utf-8", errors="ignore")
+    except Exception:
+        return ""
+    xml = xml.replace("</w:p>", "\n").replace("</w:tr>", "\n")
+    txt = re.sub(r"<[^>]+>", "", xml)
+    return re.sub(r"\n{3,}", "\n\n", txt).strip()
+
+
+def _extract_pdf_text(raw: bytes):
+    try:
+        from pypdf import PdfReader
+    except Exception:
+        return ""
+    try:
+        reader = PdfReader(BytesIO(raw))
+        texts = []
+        for page in reader.pages:
+            texts.append(page.extract_text() or "")
+        return "\n".join(texts).strip()
+    except Exception:
+        return ""
+
+
+def _extract_xlsx_text(raw: bytes):
+    try:
+        from openpyxl import load_workbook
+    except Exception:
+        return ""
+    try:
+        wb = load_workbook(filename=BytesIO(raw), read_only=True, data_only=True)
+    except Exception:
+        return ""
+
+    chunks = []
+    max_sheets = 5
+    max_rows_per_sheet = 200
+    max_cols_per_row = 30
+    for sheet in wb.worksheets[:max_sheets]:
+        chunks.append(f"[Sheet] {sheet.title}")
+        row_count = 0
+        for row in sheet.iter_rows(values_only=True):
+            row_count += 1
+            if row_count > max_rows_per_sheet:
+                chunks.append("... (rows truncated)")
+                break
+            cells = []
+            for value in row[:max_cols_per_row]:
+                if value is None:
+                    cells.append("")
+                else:
+                    cells.append(str(value))
+            chunks.append("\t".join(cells).rstrip())
+        chunks.append("")
+    return "\n".join(chunks).strip()
+
+
+def _file_attachment_to_text(item: dict):
+    name = str(item.get("name", "附件"))
+    data_url = str(item.get("data", ""))
+    raw = _decode_data_url_bytes(data_url)
+    if raw is None:
+        return ""
+
+    lower_name = name.lower()
+    if lower_name.endswith(".txt"):
+        return _decode_text_bytes(raw)
+    if lower_name.endswith(".md") or lower_name.endswith(".markdown"):
+        return _decode_text_bytes(raw)
+    if lower_name.endswith(".csv"):
+        return _decode_text_bytes(raw)
+    if lower_name.endswith(".json"):
+        return _decode_text_bytes(raw)
+    if lower_name.endswith(".docx"):
+        return _extract_docx_text(raw)
+    if lower_name.endswith(".xlsx"):
+        return _extract_xlsx_text(raw)
+    if lower_name.endswith(".pdf"):
+        return _extract_pdf_text(raw)
+    if lower_name.endswith(".doc"):
+        return _decode_text_bytes(raw)
+
+    mime = str(item.get("mime", "")).lower()
+    if mime.startswith("text/"):
+        return _decode_text_bytes(raw)
+    if mime in {"application/json"}:
+        return _decode_text_bytes(raw)
+    if mime in {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}:
+        return _extract_xlsx_text(raw)
+    return ""
 
 
 def estimate_messages_tokens(messages: list[dict], model_name: str | None = None) -> int:
@@ -105,6 +225,33 @@ def build_user_content(text: str, attachments: list[dict]):
                     },
                 }
             )
+        elif t == "file_text":
+            name = str(item.get("name", "附件"))
+            body = str(item.get("text", "")).strip()
+            if body:
+                content.append(
+                    {
+                        "type": "text",
+                        "text": f"附件《{name}》内容：\n{body[:_FILE_TEXT_MAX_CHARS]}",
+                    }
+                )
+        elif t == "file_blob":
+            name = str(item.get("name", "附件"))
+            extracted = _file_attachment_to_text(item).strip()
+            if extracted:
+                content.append(
+                    {
+                        "type": "text",
+                        "text": f"附件《{name}》内容：\n{extracted[:_FILE_TEXT_MAX_CHARS]}",
+                    }
+                )
+            else:
+                content.append(
+                    {
+                        "type": "text",
+                        "text": f"附件《{name}》已上传，但内容无法解析，请优先使用 txt/docx/pdf 或直接粘贴关键文本。",
+                    }
+                )
     return content
 
 
@@ -250,19 +397,22 @@ def generate_image(
     images = []
     last_exc = None
     ref_image = _extract_first_image_bytes(attachments)
-    timeout_seconds = 180
+    per_image_timeout_seconds = 600
+    # 文生图一次请求可返回多张，按张数线性放大超时。
+    # 参考图编辑模式是逐张请求，单次按每张 10 分钟，总体也会随 n 放大。
+    timeout_seconds = per_image_timeout_seconds * (n if ref_image is None else 1)
 
     def _call_once():
         if ref_image is not None:
             ref_image.seek(0)
-            return client.images.edit(
+            return image_client.images.edit(
                 model=settings.openai_image_model,
                 image=ref_image,
                 prompt=prompt,
                 size="1024x1024",
                 timeout=timeout_seconds,
             )
-        return client.images.generate(
+        return image_client.images.generate(
             model=settings.openai_image_model,
             prompt=prompt,
             size=size,

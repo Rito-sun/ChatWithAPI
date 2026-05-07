@@ -4,6 +4,9 @@
 
 1. 复制 `.env.example` 为 `.env`
 2. 配置你自己的 OpenAI 兼容 API 参数
+   - 聊天接口：`OPENAI_API_KEY` + `OPENAI_BASE_URL`
+   - 生图接口：`OPENAI_IMAGE_API_KEY` + `OPENAI_IMAGE_BASE_URL`
+   - 生图参数不填时会回退到聊天配置
 3. 安装依赖：
 
 ```bash
