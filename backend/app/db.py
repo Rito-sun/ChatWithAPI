@@ -85,6 +85,7 @@ class DB:
                     title TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
+                    is_pinned INTEGER NOT NULL DEFAULT 0,
                     summary_text TEXT,
                     summary_upto_msg_created_at TEXT
                 )
@@ -96,6 +97,8 @@ class DB:
                 conn.execute("ALTER TABLE conversations ADD COLUMN summary_text TEXT")
             if "summary_upto_msg_created_at" not in cols:
                 conn.execute("ALTER TABLE conversations ADD COLUMN summary_upto_msg_created_at TEXT")
+            if "is_pinned" not in cols:
+                conn.execute("ALTER TABLE conversations ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0")
 
             conn.execute(
                 """
@@ -164,14 +167,14 @@ class DB:
     def list_conversations(self):
         with self._conn() as conn:
             rows = conn.execute(
-                "SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC"
+                "SELECT id, title, updated_at, is_pinned FROM conversations ORDER BY is_pinned DESC, updated_at DESC"
             ).fetchall()
             return [dict(r) for r in rows]
 
     def get_conversation(self, conversation_id: str):
         with self._conn() as conn:
             conv = conn.execute(
-                "SELECT id, title, updated_at, summary_text, summary_upto_msg_created_at FROM conversations WHERE id = ?",
+                "SELECT id, title, updated_at, is_pinned, summary_text, summary_upto_msg_created_at FROM conversations WHERE id = ?",
                 (conversation_id,),
             ).fetchone()
             if not conv:
@@ -187,6 +190,7 @@ class DB:
             "id": conv["id"],
             "title": conv["title"],
             "updated_at": conv["updated_at"],
+            "is_pinned": bool(conv["is_pinned"]),
             "summary_text": conv["summary_text"] or "",
             "summary_upto_msg_created_at": conv["summary_upto_msg_created_at"],
             "messages": messages,
@@ -201,6 +205,14 @@ class DB:
             result = conn.execute(
                 "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
                 (clean_title, _now(), conversation_id),
+            )
+            return result.rowcount > 0
+
+    def update_conversation_pinned(self, conversation_id: str, is_pinned: bool) -> bool:
+        with self._conn() as conn:
+            result = conn.execute(
+                "UPDATE conversations SET is_pinned = ? WHERE id = ?",
+                (1 if is_pinned else 0, conversation_id),
             )
             return result.rowcount > 0
 

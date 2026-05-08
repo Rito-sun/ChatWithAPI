@@ -20,6 +20,7 @@ class ConversationSummary(BaseModel):
     id: str
     title: str
     updated_at: str
+    is_pinned: bool = False
 
 
 class CreateConversationReq(BaseModel):
@@ -31,7 +32,8 @@ class CreateConversationResp(BaseModel):
 
 
 class UpdateConversationReq(BaseModel):
-    title: str
+    title: str | None = None
+    is_pinned: bool | None = None
 
 
 class SendMessageReq(BaseModel):
@@ -43,7 +45,22 @@ class SendMessageReq(BaseModel):
 class GenerateImageReq(BaseModel):
     prompt: str
     user_id: str = "default"
-    size: Literal["1024x1024", "1024x1792", "1792x1024"] = "1024x1024"
+    size: Literal[
+        "auto",
+        "1024x1024",
+        "1024x1536",
+        "1536x1024",
+        "1024x1792",
+        "1792x1024",
+        "1365x1024",
+        "1024x1365",
+        "1280x1024",
+        "1024x1280",
+        "1536x768",
+        "768x1536",
+        "1536x658",
+        "658x1536",
+    ] = "1024x1024"
     quality: Literal["standard", "hd"] = "standard"
     style: Literal["vivid", "natural"] = "vivid"
     n: int = Field(default=1, ge=1, le=4)
@@ -69,7 +86,9 @@ class ConversationDetailResp(BaseModel):
     id: str
     title: str
     updated_at: str
+    is_pinned: bool = False
     messages: list[ChatMessage]
+    context_info: DebugInfo | None = None
 
 
 class MemoryItem(BaseModel):

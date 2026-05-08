@@ -20,11 +20,17 @@ const state = {
   imagePreviewDragBaseX: 0,
   imagePreviewDragBaseY: 0,
   imageOptions: {
-    size: "1024x1024",
+    size: "auto",
     quality: "standard",
     style: "vivid",
     n: 1,
   },
+  autoScrollLockedToBottom: true,
+  draftsByConversation: {},
+  runStateByConversation: {},
+  questionAnchorsByConversation: {},
+  activeQuestionNav: false,
+  contextInfoByConversation: {},
 };
 
 const el = {
@@ -41,6 +47,8 @@ const el = {
   imageModeBtn: document.getElementById("imageModeBtn"),
   imageCountWrap: document.getElementById("imageCountWrap"),
   imageCountSelect: document.getElementById("imageCountSelect"),
+  imageSizeWrap: document.getElementById("imageSizeWrap"),
+  imageSizeSelect: document.getElementById("imageSizeSelect"),
   composerHint: document.getElementById("composerHint"),
   fileInput: document.getElementById("fileInput"),
   messageInput: document.getElementById("messageInput"),
@@ -67,10 +75,199 @@ const el = {
   closeImagePreviewBtn: document.getElementById("closeImagePreviewBtn"),
   saveImageBtn: document.getElementById("saveImageBtn"),
   copyImageBtn: document.getElementById("copyImageBtn"),
+  jumpBottomBtn: document.getElementById("jumpBottomBtn"),
+  questionNav: document.getElementById("questionNav"),
+  questionNavRail: document.getElementById("questionNavRail"),
+  questionNavPanel: document.getElementById("questionNavPanel"),
+  questionNavList: document.getElementById("questionNavList"),
 };
 
 function setStatus(text) {
   el.status.textContent = text || "";
+}
+
+function defaultComposerSnapshot() {
+  return {
+    draft: "",
+    attachments: [],
+    mode: "chat",
+    imageOptions: {
+      size: "auto",
+      quality: "standard",
+      style: "vivid",
+      n: 1,
+    },
+  };
+}
+
+function ensureConversationDraft(id) {
+  if (!id) return defaultComposerSnapshot();
+  if (!state.draftsByConversation[id]) {
+    state.draftsByConversation[id] = defaultComposerSnapshot();
+  }
+  return state.draftsByConversation[id];
+}
+
+function saveComposerStateForConversation(id) {
+  if (!id) return;
+  const draft = ensureConversationDraft(id);
+  draft.draft = el.messageInput.value;
+  draft.attachments = state.attachments.map((item) => ({ ...item }));
+  draft.mode = state.mode;
+  draft.imageOptions = { ...state.imageOptions };
+}
+
+function restoreComposerStateForConversation(id) {
+  const draft = ensureConversationDraft(id);
+  el.messageInput.value = draft.draft || "";
+  state.attachments = (draft.attachments || []).map((item) => ({ ...item }));
+  state.mode = draft.mode === "image" ? "image" : "chat";
+  state.imageOptions = {
+    ...defaultComposerSnapshot().imageOptions,
+    ...(draft.imageOptions || {}),
+  };
+  const nextCount = Number(state.imageOptions.n);
+  state.imageOptions.n = Number.isFinite(nextCount) ? Math.max(1, Math.min(4, nextCount)) : 1;
+  el.imageCountSelect.value = String(state.imageOptions.n);
+  el.imageSizeSelect.value = String(state.imageOptions.size || "auto");
+  if (el.imageSizeSelect.value !== String(state.imageOptions.size || "auto")) {
+    el.imageSizeSelect.value = "auto";
+    state.imageOptions.size = "auto";
+  }
+  renderAttachments();
+  syncModeUI();
+  setDebug(state.contextInfoByConversation[id] || null);
+}
+
+function ensureRunState(id) {
+  if (!id) {
+    return {
+      sending: false,
+      sendingKind: null,
+      abortController: null,
+    };
+  }
+  if (!state.runStateByConversation[id]) {
+    state.runStateByConversation[id] = {
+      sending: false,
+      sendingKind: null,
+      abortController: null,
+    };
+  }
+  return state.runStateByConversation[id];
+}
+
+function currentRunState() {
+  return ensureRunState(state.currentConversationId);
+}
+
+function isNearChatBottom(threshold = 80) {
+  const distance = el.chat.scrollHeight - (el.chat.scrollTop + el.chat.clientHeight);
+  return distance <= threshold;
+}
+
+function scrollChatToBottom(force = false) {
+  if (!force && !state.autoScrollLockedToBottom) return;
+  el.chat.scrollTop = el.chat.scrollHeight;
+}
+
+function currentQuestionAnchors() {
+  const id = state.currentConversationId;
+  if (!id) return [];
+  if (!state.questionAnchorsByConversation[id]) state.questionAnchorsByConversation[id] = [];
+  return state.questionAnchorsByConversation[id];
+}
+
+function trimTextForNav(text, maxLen = 48) {
+  const oneLine = String(text || "").replace(/\s+/g, " ").trim();
+  if (oneLine.length <= maxLen) return oneLine;
+  return `${oneLine.slice(0, maxLen)}…`;
+}
+
+function extractUserQuestionLabel(content) {
+  if (typeof content === "string") return trimTextForNav(content);
+  if (!Array.isArray(content)) return "";
+  for (const part of content) {
+    if (part?.type === "text" && part?.text) {
+      return trimTextForNav(part.text);
+    }
+  }
+  return "[附件消息]";
+}
+
+function updateJumpBottomVisibility() {
+  el.jumpBottomBtn.classList.toggle("hidden", isNearChatBottom(120));
+}
+
+function renderQuestionNav() {
+  const anchors = currentQuestionAnchors();
+  el.questionNavRail.innerHTML = "";
+  el.questionNavList.innerHTML = "";
+  if (!anchors.length) {
+    el.questionNav.classList.add("hidden");
+    return;
+  }
+  const recent = anchors.slice(-20).reverse();
+  const activeNode = findActiveQuestionNode();
+  const activeId = activeNode?.dataset?.questionId || (recent[0] && recent[0].id);
+
+  for (const item of recent) {
+    const dot = document.createElement("button");
+    dot.type = "button";
+    dot.className = `question-nav-dot${item.id === activeId ? " active" : ""}`;
+    dot.title = item.label || "问题";
+    dot.onclick = () => jumpToQuestion(item.id);
+    el.questionNavRail.appendChild(dot);
+  }
+  for (const item of recent) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `question-nav-item${item.id === activeId ? " active" : ""}`;
+    btn.textContent = item.label || "未命名问题";
+    btn.onclick = () => jumpToQuestion(item.id);
+    el.questionNavList.appendChild(btn);
+  }
+  el.questionNav.classList.remove("hidden");
+}
+
+function jumpToQuestion(questionId) {
+  const node = el.chatInner.querySelector(`[data-question-id="${questionId}"]`);
+  if (node) {
+    node.scrollIntoView({ behavior: "smooth", block: "start" });
+    state.autoScrollLockedToBottom = false;
+    updateJumpBottomVisibility();
+  }
+}
+
+function findActiveQuestionNode() {
+  const nodes = Array.from(el.chatInner.querySelectorAll("[data-question-id]"));
+  if (!nodes.length) return null;
+  const chatRect = el.chat.getBoundingClientRect();
+  const threshold = chatRect.top + 120;
+  let active = nodes[0];
+  for (const node of nodes) {
+    const top = node.getBoundingClientRect().top;
+    if (top <= threshold) {
+      active = node;
+    } else {
+      break;
+    }
+  }
+  return active;
+}
+
+function rebuildQuestionAnchorsFromMessages(messages) {
+  const anchors = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i];
+    if (!m || m.role !== "user") continue;
+    anchors.push({
+      id: `q-${i}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      label: extractUserQuestionLabel(m.content),
+      index: i,
+    });
+  }
+  state.questionAnchorsByConversation[state.currentConversationId] = anchors;
 }
 
 function setDebug(info) {
@@ -80,7 +277,10 @@ function setDebug(info) {
     return;
   }
   el.debugBar.classList.remove("hidden");
-  el.debugBar.textContent = `token: ${info.estimated_prompt_tokens}/${info.prompt_budget_tokens} · 阈值: ${info.trigger_tokens} · 最近保留: ${info.used_recent_messages} 轮 · 总历史: ${info.total_history_messages} · 摘要触发: ${info.summary_triggered ? "是" : "否"} · 摘要更新: ${info.summary_updated ? "是" : "否"}`;
+  const ratio = info.prompt_budget_tokens > 0
+    ? `${((info.estimated_prompt_tokens / info.prompt_budget_tokens) * 100).toFixed(1)}%`
+    : "-";
+  el.debugBar.textContent = `上下文: ${info.estimated_prompt_tokens}/${info.prompt_budget_tokens} (${ratio}) · 压缩阈值: ${info.trigger_tokens} · 最近保留: ${info.used_recent_messages} 轮 · 总历史: ${info.total_history_messages} · 摘要触发: ${info.summary_triggered ? "是" : "否"} · 摘要更新: ${info.summary_updated ? "是" : "否"}`;
 }
 
 function roleToClass(role) {
@@ -92,6 +292,7 @@ function syncModeUI() {
   el.chatModeBtn.classList.toggle("active", !imageMode);
   el.imageModeBtn.classList.toggle("active", imageMode);
   el.imageCountWrap.classList.toggle("hidden", !imageMode);
+  el.imageSizeWrap.classList.toggle("hidden", !imageMode);
   el.composerHint.textContent = imageMode
     ? "生图模式：使用输入文本和可选参考图生成图片"
     : "聊天模式：回答会直接在聊天区流式输出";
@@ -469,11 +670,21 @@ function createMessageNode(role, content) {
 
 function renderMessages(messages) {
   el.chatInner.innerHTML = "";
+  rebuildQuestionAnchorsFromMessages(messages || []);
+  let userIdx = 0;
+  const anchors = currentQuestionAnchors();
   for (const m of messages) {
     const node = createMessageNode(m.role, m.content);
+    if (m.role === "user") {
+      const anchor = anchors[userIdx];
+      if (anchor) node.dataset.questionId = anchor.id;
+      userIdx += 1;
+    }
     el.chatInner.appendChild(node);
   }
-  el.chat.scrollTop = el.chat.scrollHeight;
+  renderQuestionNav();
+  scrollChatToBottom(true);
+  updateJumpBottomVisibility();
 }
 
 function formatTime(value) {
@@ -507,10 +718,13 @@ function renderConversations() {
   for (const c of state.conversations) {
     const item = document.createElement("div");
     item.className = "conv-item" + (c.id === state.currentConversationId ? " active" : "");
+    if (state.menuOpenId === c.id) {
+      item.classList.add("menu-open");
+    }
 
     const title = document.createElement("div");
     title.className = "conv-title";
-    title.textContent = c.title || "未命名对话";
+    title.textContent = `${c.is_pinned ? "[置顶] " : ""}${c.title || "未命名对话"}`;
 
     const meta = document.createElement("div");
     meta.className = "conv-meta";
@@ -533,12 +747,20 @@ function renderConversations() {
     if (state.menuOpenId === c.id) {
       const menu = document.createElement("div");
       menu.className = "conv-menu";
+      menu.onclick = (e) => e.stopPropagation();
 
       const renameBtn = document.createElement("button");
       renameBtn.textContent = "重命名";
       renameBtn.onclick = (e) => {
         e.stopPropagation();
         openRenameModal(c.id);
+      };
+
+      const pinBtn = document.createElement("button");
+      pinBtn.textContent = c.is_pinned ? "取消置顶" : "置顶";
+      pinBtn.onclick = async (e) => {
+        e.stopPropagation();
+        await setConversationPinned(c.id, !c.is_pinned);
       };
 
       const deleteBtn = document.createElement("button");
@@ -550,6 +772,7 @@ function renderConversations() {
       };
 
       menu.appendChild(renameBtn);
+      menu.appendChild(pinBtn);
       menu.appendChild(deleteBtn);
       item.appendChild(menu);
     }
@@ -572,6 +795,7 @@ function renderAttachments() {
     remove.onclick = () => {
       state.attachments.splice(i, 1);
       renderAttachments();
+      saveComposerStateForConversation(state.currentConversationId);
     };
 
     tag.appendChild(remove);
@@ -705,6 +929,19 @@ async function waitBackendReady(maxAttempts = 40, intervalMs = 500) {
 
 async function refreshConversations() {
   state.conversations = await api("/api/conversations");
+  const idSet = new Set(state.conversations.map((c) => c.id));
+  for (const key of Object.keys(state.draftsByConversation)) {
+    if (!idSet.has(key)) delete state.draftsByConversation[key];
+  }
+  for (const key of Object.keys(state.runStateByConversation)) {
+    if (!idSet.has(key)) delete state.runStateByConversation[key];
+  }
+  for (const key of Object.keys(state.questionAnchorsByConversation)) {
+    if (!idSet.has(key)) delete state.questionAnchorsByConversation[key];
+  }
+  for (const key of Object.keys(state.contextInfoByConversation)) {
+    if (!idSet.has(key)) delete state.contextInfoByConversation[key];
+  }
   if (state.currentConversationId && !state.conversations.some((c) => c.id === state.currentConversationId)) {
     state.currentConversationId = state.conversations[0]?.id || null;
   }
@@ -713,10 +950,13 @@ async function refreshConversations() {
 }
 
 async function createConversation() {
+  saveComposerStateForConversation(state.currentConversationId);
   const data = await api("/api/conversations", {
     method: "POST",
     body: JSON.stringify({ title: "未命名对话" }),
   });
+  ensureConversationDraft(data.id);
+  ensureRunState(data.id);
   state.currentConversationId = data.id;
   state.menuOpenId = null;
   await refreshConversations();
@@ -724,12 +964,20 @@ async function createConversation() {
 }
 
 async function loadConversation(id) {
+  saveComposerStateForConversation(state.currentConversationId);
   const data = await api(`/api/conversations/${id}`);
   state.currentConversationId = id;
+  ensureConversationDraft(id);
+  ensureRunState(id);
   state.menuOpenId = null;
   renderConversations();
   syncHeader();
   renderMessages(data.messages || []);
+  if (data.context_info) {
+    state.contextInfoByConversation[id] = data.context_info;
+  }
+  restoreComposerStateForConversation(id);
+  syncSendButtonUI();
 }
 
 async function renameConversation(id, title) {
@@ -743,9 +991,25 @@ async function renameConversation(id, title) {
   }
 }
 
+async function setConversationPinned(id, pinned) {
+  await api(`/api/conversations/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ is_pinned: !!pinned }),
+  });
+  state.menuOpenId = null;
+  await refreshConversations();
+}
+
 async function deleteConversation(id) {
   if (!confirm("确定删除这个对话吗？")) return;
+  const run = ensureRunState(id);
+  if (run.abortController) {
+    run.abortController.abort();
+  }
   await api(`/api/conversations/${id}`, { method: "DELETE" });
+  delete state.draftsByConversation[id];
+  delete state.runStateByConversation[id];
+  delete state.questionAnchorsByConversation[id];
   const next = state.conversations.find((c) => c.id !== id);
   state.currentConversationId = next?.id || null;
   state.menuOpenId = null;
@@ -894,15 +1158,26 @@ function appendUserMessagePreview(text, attachments) {
   const node = contentParts.length > 0
     ? createStructuredMessageNode("user", contentParts)
     : createTextMessageNode("user", "");
+  const anchors = currentQuestionAnchors();
+  const anchor = {
+    id: `q-live-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    label: extractUserQuestionLabel(contentParts),
+    index: anchors.length,
+  };
+  anchors.push(anchor);
+  node.dataset.questionId = anchor.id;
   el.chatInner.appendChild(node);
-  el.chat.scrollTop = el.chat.scrollHeight;
+  renderQuestionNav();
+  scrollChatToBottom();
+  updateJumpBottomVisibility();
 }
 
 function createStreamingAssistantNode() {
   const node = createTextMessageNode("assistant", "正在思考...", { withAssistantControls: false });
   node.dataset.streaming = "1";
   el.chatInner.appendChild(node);
-  el.chat.scrollTop = el.chat.scrollHeight;
+  scrollChatToBottom();
+  updateJumpBottomVisibility();
   return node;
 }
 
@@ -911,7 +1186,8 @@ function createImagePendingNode() {
   node.className = "msg assistant image-pending";
   node.textContent = `正在生成 ${state.imageOptions.n} 张图片...`;
   el.chatInner.appendChild(node);
-  el.chat.scrollTop = el.chat.scrollHeight;
+  scrollChatToBottom();
+  updateJumpBottomVisibility();
   return node;
 }
 
@@ -922,7 +1198,8 @@ function updateStreamingAssistantNode(node, text, done = false) {
     addCodeCopyButtons(node);
     node.dataset.streaming = "0";
   }
-  el.chat.scrollTop = el.chat.scrollHeight;
+  scrollChatToBottom();
+  updateJumpBottomVisibility();
 }
 
 function parseSSEEvent(raw) {
@@ -974,6 +1251,17 @@ async function streamChatReply(conversationId, payload, assistantNode, signal, o
 
       const parsed = parseSSEEvent(rawEvent);
       if (parsed.event === "done") {
+        try {
+          const doneObj = JSON.parse(parsed.data || "{}");
+          if (doneObj.debug_info) {
+            state.contextInfoByConversation[conversationId] = doneObj.debug_info;
+            if (state.currentConversationId === conversationId) {
+              setDebug(doneObj.debug_info);
+            }
+          }
+        } catch (_) {
+          // ignore
+        }
         done = true;
         continue;
       }
@@ -1032,7 +1320,8 @@ function waitWithAbort(ms, signal) {
 }
 
 function syncSendButtonUI() {
-  if (state.sending) {
+  const run = currentRunState();
+  if (run.sending) {
     el.sendBtn.textContent = "■";
     el.sendBtn.title = "停止";
     el.sendBtn.classList.add("is-stop");
@@ -1043,23 +1332,26 @@ function syncSendButtonUI() {
   el.sendBtn.classList.remove("is-stop");
 }
 
-function lockSending(kind) {
-  state.sending = true;
-  state.sendingKind = kind;
-  state.abortController = new AbortController();
+function lockSending(conversationId, kind) {
+  const run = ensureRunState(conversationId);
+  run.sending = true;
+  run.sendingKind = kind;
+  run.abortController = new AbortController();
   syncSendButtonUI();
 }
 
-function unlockSending() {
-  state.sending = false;
-  state.sendingKind = null;
-  state.abortController = null;
+function unlockSending(conversationId) {
+  const run = ensureRunState(conversationId);
+  run.sending = false;
+  run.sendingKind = null;
+  run.abortController = null;
   syncSendButtonUI();
 }
 
 function stopCurrentRequest() {
-  if (!state.sending || !state.abortController) return;
-  state.abortController.abort();
+  const run = currentRunState();
+  if (!run.sending || !run.abortController) return;
+  run.abortController.abort();
 }
 
 async function sendChatMessage() {
@@ -1067,11 +1359,10 @@ async function sendChatMessage() {
   if (!text && state.attachments.length === 0) return;
   if (!state.currentConversationId) await createConversation();
 
-  lockSending("chat");
-  setStatus("");
-  setDebug(null);
-
   const conversationId = state.currentConversationId;
+  lockSending(conversationId, "chat");
+  const run = ensureRunState(conversationId);
+  setStatus("");
   const attachmentsForSend = state.attachments.map((item) => ({ ...item }));
   const attachmentsForPreview = [...state.attachments];
   let assistantNode = null;
@@ -1087,7 +1378,7 @@ async function sendChatMessage() {
       content: text,
       attachments: attachmentsForSend,
       user_id: state.userId,
-    }, assistantNode, state.abortController?.signal, (textNow) => {
+    }, assistantNode, run.abortController?.signal, (textNow) => {
       partialText = textNow;
     });
 
@@ -1102,9 +1393,11 @@ async function sendChatMessage() {
       return;
     }
     setStatus(`发送失败: ${e.message}`);
-    await loadConversation(conversationId);
+    if (state.currentConversationId === conversationId) {
+      await loadConversation(conversationId);
+    }
   } finally {
-    unlockSending();
+    unlockSending(conversationId);
   }
 }
 
@@ -1116,10 +1409,10 @@ async function generateImageFromComposer() {
   }
   if (!state.currentConversationId) await createConversation();
 
-  lockSending("image");
-  setStatus("");
-  setDebug(null);
   const conversationId = state.currentConversationId;
+  lockSending(conversationId, "image");
+  const run = ensureRunState(conversationId);
+  setStatus("");
   const attachmentsForSend = state.attachments.map((item) => ({ ...item }));
   const attachmentsForPreview = [...state.attachments];
   appendUserMessagePreview(`生成图片（${state.imageOptions.n}张）：${prompt}`, attachmentsForPreview);
@@ -1131,13 +1424,13 @@ async function generateImageFromComposer() {
   let requestStarted = false;
   try {
     pendingNode.textContent = `即将生成 ${state.imageOptions.n} 张图片，点击停止可取消`;
-    await waitWithAbort(800, state.abortController?.signal);
+    await waitWithAbort(800, run.abortController?.signal);
     pendingNode.textContent = `正在生成 ${state.imageOptions.n} 张图片...`;
     requestStarted = true;
 
-    await api(`/api/conversations/${conversationId}/image`, {
+    const imageResp = await api(`/api/conversations/${conversationId}/image`, {
       method: "POST",
-      signal: state.abortController?.signal,
+      signal: run.abortController?.signal,
       body: JSON.stringify({
         prompt,
         user_id: state.userId,
@@ -1148,9 +1441,17 @@ async function generateImageFromComposer() {
         attachments: attachmentsForSend,
       }),
     });
+    if (imageResp?.context_info) {
+      state.contextInfoByConversation[conversationId] = imageResp.context_info;
+      if (state.currentConversationId === conversationId) {
+        setDebug(imageResp.context_info);
+      }
+    }
 
     await refreshConversations();
-    await loadConversation(conversationId);
+    if (state.currentConversationId === conversationId) {
+      await loadConversation(conversationId);
+    }
     setStatus("");
   } catch (e) {
     if (isAbortError(e)) {
@@ -1159,13 +1460,14 @@ async function generateImageFromComposer() {
     }
     pendingNode.textContent = `生成失败: ${e.message}`;
   } finally {
-    unlockSending();
+    unlockSending(conversationId);
   }
 }
 
 async function submitComposer(options = {}) {
   const allowStopWhenSending = options.allowStopWhenSending !== false;
-  if (state.sending) {
+  const run = currentRunState();
+  if (run.sending) {
     if (allowStopWhenSending) {
       stopCurrentRequest();
     }
@@ -1235,12 +1537,43 @@ el.fileBtn.onclick = () => {
   el.fileInput.accept = "image/*,audio/*,.pdf,.doc,.docx,.txt,.md,.markdown,.csv,.xlsx,.json,text/plain,text/markdown,text/csv,application/json,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   el.fileInput.click();
 };
-el.chatModeBtn.onclick = () => setMode("chat");
-el.imageModeBtn.onclick = () => setMode("image");
+el.chatModeBtn.onclick = () => {
+  setMode("chat");
+  saveComposerStateForConversation(state.currentConversationId);
+};
+el.imageModeBtn.onclick = () => {
+  setMode("image");
+  saveComposerStateForConversation(state.currentConversationId);
+};
 el.imageCountSelect.onchange = () => {
   const n = Number(el.imageCountSelect.value);
   state.imageOptions.n = Number.isFinite(n) ? Math.max(1, Math.min(4, n)) : 1;
+  saveComposerStateForConversation(state.currentConversationId);
 };
+el.imageSizeSelect.onchange = () => {
+  const allowed = new Set([
+    "auto",
+    "1024x1024",
+    "1024x1536",
+    "1536x1024",
+    "1024x1792",
+    "1792x1024",
+    "1365x1024",
+    "1024x1365",
+    "1280x1024",
+    "1024x1280",
+    "1536x768",
+    "768x1536",
+    "1536x658",
+    "658x1536",
+  ]);
+  const val = String(el.imageSizeSelect.value || "1024x1024");
+  state.imageOptions.size = allowed.has(val) ? val : "1024x1024";
+  saveComposerStateForConversation(state.currentConversationId);
+};
+el.messageInput.addEventListener("input", () => {
+  saveComposerStateForConversation(state.currentConversationId);
+});
 el.messageInput.addEventListener("keydown", async (e) => {
   if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Enter" && !e.shiftKey) {
@@ -1256,7 +1589,42 @@ el.fileInput.addEventListener("change", async (e) => {
     if (at) state.attachments.push(at);
   }
   renderAttachments();
+  saveComposerStateForConversation(state.currentConversationId);
   el.fileInput.value = "";
+});
+
+el.chat.addEventListener("scroll", () => {
+  state.autoScrollLockedToBottom = isNearChatBottom();
+  updateJumpBottomVisibility();
+  renderQuestionNav();
+});
+el.jumpBottomBtn.onclick = () => {
+  state.autoScrollLockedToBottom = true;
+  scrollChatToBottom(true);
+  updateJumpBottomVisibility();
+};
+el.questionNav.addEventListener("mouseenter", () => {
+  if (el.questionNav.classList.contains("hidden")) return;
+  state.activeQuestionNav = true;
+  el.questionNavPanel.classList.remove("hidden");
+});
+el.questionNav.addEventListener("mouseleave", () => {
+  state.activeQuestionNav = false;
+  el.questionNavPanel.classList.add("hidden");
+});
+el.chat.addEventListener("mousemove", (e) => {
+  const nearRight = (el.chat.clientWidth - e.offsetX) < 90;
+  if (nearRight && !isNearChatBottom(120)) {
+    renderQuestionNav();
+  }
+});
+el.chat.addEventListener("wheel", (e) => {
+  const rect = el.chat.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const nearRight = (rect.width - x) < 90;
+  if (nearRight && !isNearChatBottom(120)) {
+    renderQuestionNav();
+  }
 });
 
 document.addEventListener("click", () => {
@@ -1285,4 +1653,5 @@ document.addEventListener("keydown", (e) => {
   } else {
     await loadConversation(state.conversations[0].id);
   }
+  setDebug(state.contextInfoByConversation[state.currentConversationId] || null);
 })();

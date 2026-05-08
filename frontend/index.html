@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ChatGPT-like 多模态助手</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=20260507-1" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20260508-4" />
   <link rel="icon" type="image/png" href="/assets/ico.png?v=1" sizes="32x32" />
 </head>
 <body>
@@ -33,6 +33,13 @@
       <section class="chat" id="chat">
         <div class="chat-inner" id="chatInner"></div>
       </section>
+      <button type="button" class="jump-bottom hidden" id="jumpBottomBtn" title="回到最新消息">↓</button>
+      <aside class="question-nav hidden" id="questionNav">
+        <div class="question-nav-rail" id="questionNavRail"></div>
+        <div class="question-nav-panel hidden" id="questionNavPanel">
+          <div class="question-nav-list" id="questionNavList"></div>
+        </div>
+      </aside>
 
       <section class="composer-shell">
         <div class="composer">
@@ -47,6 +54,25 @@
                 <option value="2">2</option>
                 <option value="3">3</option>
                 <option value="4">4</option>
+              </select>
+            </label>
+            <label class="img-size-wrap" id="imageSizeWrap">
+              <span>比例</span>
+              <select id="imageSizeSelect" title="图片比例">
+                <option value="auto" selected>自动（推荐）</option>
+                <option value="1024x1024">1:1</option>
+                <option value="1024x1536">2:3 竖图</option>
+                <option value="1536x1024">3:2 横图</option>
+                <option value="1024x1792">9:16 竖图</option>
+                <option value="1792x1024">16:9 横图</option>
+                <option value="1365x1024">4:3 横图</option>
+                <option value="1024x1365">3:4 竖图</option>
+                <option value="1280x1024">5:4 横图</option>
+                <option value="1024x1280">4:5 竖图</option>
+                <option value="1536x768">2:1 横图</option>
+                <option value="768x1536">1:2 竖图</option>
+                <option value="1536x658">21:9 横图</option>
+                <option value="658x1536">9:21 竖图</option>
               </select>
             </label>
             <span class="composer-hint" id="composerHint">聊天模式：发送文本/图/音频给模型</span>
@@ -115,6 +141,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
-  <script src="/assets/app.js?v=20260507-21"></script>
+  <script src="/assets/app.js?v=20260508-34"></script>
 </body>
 </html>

@@ -13,6 +13,7 @@ from .llm_client import (
     ask_model_with_messages,
     build_user_content,
     generate_image,
+    resolve_requested_image_size,
     stream_model_with_messages,
     summarize_history,
     suggest_memories_from_turn,
@@ -82,6 +83,37 @@ def _to_history_dicts(conv: dict):
     return out
 
 
+def _build_context_info(conv: dict, req_user_content: list[dict] | None = None, req_user_id: str = "default"):
+    history_for_model = _to_history_dicts(conv)
+    prompt_budget = max(2048, settings.context_window_tokens - settings.context_response_reserved_tokens)
+    summary_text = conv.get("summary_text", "") or ""
+    summary_upto = conv.get("summary_upto_msg_created_at")
+    if summary_upto:
+        message_rows = conv.get("message_rows", [])
+        history_for_model = [h for h, row in zip(history_for_model, message_rows) if row.get("created_at") > summary_upto]
+
+    user_content = req_user_content or []
+    user_memories = db.list_memories(req_user_id)
+    _, used_recent, estimated_tokens = trim_history_to_budget(
+        history_messages=history_for_model,
+        user_content=user_content,
+        memories=user_memories,
+        summary_text=summary_text,
+        max_prompt_tokens=prompt_budget,
+        recent_messages_keep=settings.summary_recent_messages,
+    )
+    trigger_tokens = int(prompt_budget * settings.summary_trigger_ratio)
+    return DebugInfo(
+        prompt_budget_tokens=prompt_budget,
+        estimated_prompt_tokens=estimated_tokens,
+        trigger_tokens=trigger_tokens,
+        used_recent_messages=used_recent,
+        total_history_messages=len(history_for_model),
+        summary_triggered=estimated_tokens >= trigger_tokens and len(history_for_model) > settings.summary_recent_messages,
+        summary_updated=False,
+    )
+
+
 @app.get("/api/health")
 def health():
     return {"ok": True}
@@ -103,17 +135,28 @@ def get_conversation(conversation_id: str):
     conv = db.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    context_info = _build_context_info(conv, req_user_content=[], req_user_id="default")
     conv.pop("message_rows", None)
+    conv["context_info"] = context_info
     return conv
 
 
 @app.patch("/api/conversations/{conversation_id}", response_model=ConversationDetailResp)
 def rename_conversation(conversation_id: str, req: UpdateConversationReq):
-    title = req.title.strip()
-    if not title:
-        raise HTTPException(status_code=400, detail="Title cannot be empty")
-    if not db.update_conversation_title(conversation_id, title):
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    if req.title is None and req.is_pinned is None:
+        raise HTTPException(status_code=400, detail="No update fields provided")
+
+    if req.title is not None:
+        title = req.title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="Title cannot be empty")
+        if not db.update_conversation_title(conversation_id, title):
+            raise HTTPException(status_code=404, detail="Conversation not found")
+
+    if req.is_pinned is not None:
+        if not db.update_conversation_pinned(conversation_id, bool(req.is_pinned)):
+            raise HTTPException(status_code=404, detail="Conversation not found")
+
     conv = db.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
@@ -325,13 +368,23 @@ def stream_message(conversation_id: str, req: SendMessageReq):
         message_rows = conv.get("message_rows", [])
         history_for_model = [h for h, row in zip(history_for_model, message_rows) if row.get("created_at") > summary_upto]
 
-    context_messages, _, _ = trim_history_to_budget(
+    context_messages, used_recent, estimated_tokens = trim_history_to_budget(
         history_messages=history_for_model,
         user_content=user_content,
         memories=user_memories,
         summary_text=summary_text,
         max_prompt_tokens=prompt_budget,
         recent_messages_keep=settings.summary_recent_messages,
+    )
+    trigger_tokens = int(prompt_budget * settings.summary_trigger_ratio)
+    debug_info = DebugInfo(
+        prompt_budget_tokens=prompt_budget,
+        estimated_prompt_tokens=estimated_tokens,
+        trigger_tokens=trigger_tokens,
+        used_recent_messages=used_recent,
+        total_history_messages=len(history_for_model),
+        summary_triggered=estimated_tokens >= trigger_tokens and len(history_for_model) > settings.summary_recent_messages,
+        summary_updated=False,
     )
 
     def event_stream():
@@ -364,7 +417,7 @@ def stream_message(conversation_id: str, req: SendMessageReq):
                 except Exception:
                     pass
 
-            yield f"event: done\ndata: {json.dumps({'ok': True})}\n\n"
+            yield f"event: done\ndata: {json.dumps({'ok': True, 'debug_info': debug_info.model_dump()}, ensure_ascii=False)}\n\n"
         except Exception as exc:
             err = f"{type(exc).__name__}: {exc}"
             yield f"event: error\ndata: {json.dumps({'error': err}, ensure_ascii=False)}\n\n"
@@ -384,11 +437,12 @@ def generate_conversation_image(conversation_id: str, req: GenerateImageReq):
     prompt = req.prompt.strip()
     if not prompt:
         raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+    resolved_size, size_auto = resolve_requested_image_size(prompt, req.size)
 
     try:
         image_msgs = generate_image(
             prompt=prompt,
-            size=req.size,
+            size=resolved_size,
             quality=req.quality,
             style=req.style,
             n=req.n,
@@ -403,7 +457,8 @@ def generate_conversation_image(conversation_id: str, req: GenerateImageReq):
     if conv["title"] in DEFAULT_TITLES:
         db.update_conversation_title(conversation_id, _build_auto_title(prompt, req.attachments))
 
-    user_content = build_user_content(f"生成图片（{req.n}张）：{prompt}", req.attachments)
+    size_text = f"（自动→{resolved_size}）" if size_auto else f"（{resolved_size}）"
+    user_content = build_user_content(f"生成图片（{req.n}张）{size_text}：{prompt}", req.attachments)
     db.add_message(conversation_id, "user", user_content)
     db.add_message(conversation_id, "assistant", image_msgs)
 
@@ -413,6 +468,7 @@ def generate_conversation_image(conversation_id: str, req: GenerateImageReq):
 
     return {
         "assistant_message": conv["messages"][-1],
+        "context_info": _build_context_info(conv, req_user_content=[], req_user_id=req.user_id).model_dump(),
     }
 
 
