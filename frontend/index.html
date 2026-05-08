@@ -4,14 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ChatGPT-like 多模态助手</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=20260508-4" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20260508-12" />
   <link rel="icon" type="image/png" href="/assets/ico.png?v=1" sizes="32x32" />
 </head>
 <body>
-  <div class="app-shell">
-    <aside class="sidebar">
+  <div class="app-shell" id="appShell">
+    <aside class="sidebar" id="sidebar">
       <div class="sidebar-top">
-        <button type="button" class="brand-btn" id="newChatBtn">+ 新建对话</button>
+        <button type="button" class="brand-btn" id="newChatBtn"><span class="brand-label">+ 新建对话</span></button>
+        <button type="button" class="sidebar-toggle-btn" id="sidebarToggleBtn" title="收起边栏" aria-label="收起边栏">⟨</button>
       </div>
       <div class="sidebar-section-title">最近对话</div>
       <div class="conv-list" id="convList"></div>
@@ -22,6 +23,9 @@
         <div>
           <div class="title" id="conversationTitle">未命名对话</div>
           <div class="subtitle" id="conversationSubTitle">多模态聊天</div>
+        </div>
+        <div class="topbar-center">
+          <div class="debug-bar top hidden" id="debugBar"></div>
         </div>
         <div class="topbar-actions">
           <button type="button" class="ghost-btn" id="memoryBtn">记忆</button>
@@ -47,6 +51,10 @@
             <button type="button" class="tool-btn" id="fileBtn" title="上传附件">+</button>
             <button type="button" class="tool-chip active" id="chatModeBtn" title="文本问答模式">聊天</button>
             <button type="button" class="tool-chip" id="imageModeBtn" title="根据描述或参考图生成图片">生图</button>
+            <label class="model-wrap" id="chatModelWrap">
+              <span>模型</span>
+              <select id="chatModelSelect" title="聊天模型"></select>
+            </label>
             <label class="img-count-wrap" id="imageCountWrap">
               <span>张数</span>
               <select id="imageCountSelect" title="生成图片数量">
@@ -87,7 +95,6 @@
         </div>
         <input id="fileInput" type="file" accept="image/*,audio/*,.pdf,.doc,.docx,.txt,.md,.markdown,.csv,.xlsx,.json,text/plain,text/markdown,text/csv,application/json,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" multiple hidden />
         <div class="status" id="status"></div>
-        <div class="debug-bar hidden" id="debugBar"></div>
       </section>
     </main>
   </div>
@@ -141,6 +148,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
-  <script src="/assets/app.js?v=20260508-34"></script>
+  <script src="/assets/app.js?v=20260508-39"></script>
 </body>
 </html>

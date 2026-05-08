@@ -14,6 +14,7 @@ from .llm_client import (
     build_user_content,
     generate_image,
     resolve_requested_image_size,
+    suggest_title_from_first_qa,
     stream_model_with_messages,
     summarize_history,
     suggest_memories_from_turn,
@@ -61,6 +62,17 @@ def _build_auto_title(text: str, attachments: list[dict]) -> str:
     if "input_audio" in kinds:
         return "音频对话"
     return "多模态对话"
+
+
+def _build_rule_title_from_first_question(text: str, max_len: int = 18) -> str:
+    cleaned = " ".join((text or "").split())
+    cleaned = cleaned.strip()
+    cleaned = cleaned.removeprefix("请问").removeprefix("帮我").removeprefix("我想").strip()
+    if not cleaned:
+        return "未命名对话"
+    if len(cleaned) <= max_len:
+        return cleaned
+    return cleaned[:max_len].rstrip() + "…"
 
 
 def _extract_text_from_user_content(user_content: list[dict]) -> str:
@@ -117,6 +129,16 @@ def _build_context_info(conv: dict, req_user_content: list[dict] | None = None, 
 @app.get("/api/health")
 def health():
     return {"ok": True}
+
+
+@app.get("/api/models/chat")
+def list_chat_models():
+    opts = settings.chat_model_options or [settings.openai_model]
+    default_model = settings.openai_model if settings.openai_model in opts else opts[0]
+    return {
+        "default_model": default_model,
+        "options": opts,
+    }
 
 
 @app.post("/api/conversations", response_model=CreateConversationResp)
@@ -211,6 +233,7 @@ def send_message(conversation_id: str, req: SendMessageReq):
     conv = db.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    selected_model = (req.model or settings.openai_model).strip()
 
     user_content = build_user_content(req.content, req.attachments)
     if not user_content:
@@ -218,8 +241,7 @@ def send_message(conversation_id: str, req: SendMessageReq):
 
     user_memories = db.list_memories(req.user_id)
 
-    if conv["title"] in DEFAULT_TITLES:
-        db.update_conversation_title(conversation_id, _build_auto_title(req.content, req.attachments))
+    title_needs_auto = conv["title"] in DEFAULT_TITLES
 
     db.add_message(conversation_id, "user", user_content)
 
@@ -298,11 +320,27 @@ def send_message(conversation_id: str, req: SendMessageReq):
         )
 
     try:
-        assistant_text = ask_model_with_messages(context_messages)
+        assistant_text = ask_model_with_messages(context_messages, model_name=selected_model)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Upstream model error: {exc}") from exc
 
     db.add_message(conversation_id, "assistant", assistant_text)
+
+    if title_needs_auto:
+        user_text_for_title = req.content.strip()
+        new_title = ""
+        try:
+            new_title = suggest_title_from_first_qa(
+                user_text=user_text_for_title,
+                assistant_text=assistant_text,
+                max_len=18,
+                model_name=selected_model,
+            )
+        except Exception:
+            new_title = ""
+        if not new_title:
+            new_title = _build_rule_title_from_first_question(user_text_for_title, max_len=18)
+        db.update_conversation_title(conversation_id, new_title)
 
     if settings.auto_memory_enabled:
         try:
@@ -313,6 +351,7 @@ def send_message(conversation_id: str, req: SendMessageReq):
                 existing_memories=user_memories,
                 max_items=settings.auto_memory_max_items,
                 min_confidence=settings.auto_memory_min_confidence,
+                model_name=selected_model,
             )
             for item in candidates:
                 db.create_memory(
@@ -349,14 +388,14 @@ def stream_message(conversation_id: str, req: SendMessageReq):
     conv = db.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    selected_model = (req.model or settings.openai_model).strip()
 
     user_content = build_user_content(req.content, req.attachments)
     if not user_content:
         raise HTTPException(status_code=400, detail="Empty message")
 
     user_memories = db.list_memories(req.user_id)
-    if conv["title"] in DEFAULT_TITLES:
-        db.update_conversation_title(conversation_id, _build_auto_title(req.content, req.attachments))
+    title_needs_auto = conv["title"] in DEFAULT_TITLES
     db.add_message(conversation_id, "user", user_content)
 
     conv = db.get_conversation(conversation_id)
@@ -390,11 +429,27 @@ def stream_message(conversation_id: str, req: SendMessageReq):
     def event_stream():
         full = []
         try:
-            for token in stream_model_with_messages(context_messages):
+            for token in stream_model_with_messages(context_messages, model_name=selected_model):
                 full.append(token)
                 yield f"data: {json.dumps({'delta': token}, ensure_ascii=False)}\n\n"
             final_text = "".join(full)
             db.add_message(conversation_id, "assistant", final_text)
+
+            if title_needs_auto:
+                user_text_for_title = req.content.strip()
+                new_title = ""
+                try:
+                    new_title = suggest_title_from_first_qa(
+                        user_text=user_text_for_title,
+                        assistant_text=final_text,
+                        max_len=18,
+                        model_name=selected_model,
+                    )
+                except Exception:
+                    new_title = ""
+                if not new_title:
+                    new_title = _build_rule_title_from_first_question(user_text_for_title, max_len=18)
+                db.update_conversation_title(conversation_id, new_title)
 
             if settings.auto_memory_enabled:
                 try:
@@ -405,6 +460,7 @@ def stream_message(conversation_id: str, req: SendMessageReq):
                         existing_memories=user_memories,
                         max_items=settings.auto_memory_max_items,
                         min_confidence=settings.auto_memory_min_confidence,
+                        model_name=selected_model,
                     )
                     for item in candidates:
                         db.create_memory(
@@ -455,7 +511,7 @@ def generate_conversation_image(conversation_id: str, req: GenerateImageReq):
         raise HTTPException(status_code=502, detail="Image generation returned no image")
 
     if conv["title"] in DEFAULT_TITLES:
-        db.update_conversation_title(conversation_id, _build_auto_title(prompt, req.attachments))
+        db.update_conversation_title(conversation_id, _build_rule_title_from_first_question(prompt, max_len=18))
 
     size_text = f"（自动→{resolved_size}）" if size_auto else f"（{resolved_size}）"
     user_content = build_user_content(f"生成图片（{req.n}张）{size_text}：{prompt}", req.attachments)

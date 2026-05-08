@@ -475,17 +475,19 @@ def trim_history_to_budget(
     return candidate, 0, tokens
 
 
-def ask_model_with_messages(messages: list[dict]) -> str:
+def ask_model_with_messages(messages: list[dict], model_name: str | None = None) -> str:
+    model = (model_name or settings.openai_model).strip()
     resp = client.chat.completions.create(
-        model=settings.openai_model,
+        model=model,
         messages=messages,
     )
     return resp.choices[0].message.content or ""
 
 
-def stream_model_with_messages(messages: list[dict]):
+def stream_model_with_messages(messages: list[dict], model_name: str | None = None):
+    model = (model_name or settings.openai_model).strip()
     stream = client.chat.completions.create(
-        model=settings.openai_model,
+        model=model,
         messages=messages,
         stream=True,
     )
@@ -712,20 +714,85 @@ def _normalize_candidates(raw, min_confidence: float):
     return out
 
 
+def _has_explicit_memory_request(text: str) -> bool:
+    normalized = " ".join((text or "").split())
+    if not normalized:
+        return False
+
+    direct_phrases = (
+        "请记住",
+        "帮我记住",
+        "麻烦记住",
+        "务必记住",
+        "一定要记住",
+        "记一下",
+        "帮我记一下",
+        "记一记",
+        "存入记忆",
+        "写进记忆",
+        "保存到记忆",
+        "记到记忆里",
+        "记进记忆",
+        "记住下面",
+        "记住以下",
+        "记住接下来",
+        "记住这段",
+        "记住这些",
+        "以后记住",
+    )
+    if any(phrase in normalized for phrase in direct_phrases):
+        return True
+    if normalized.startswith("记住") and not normalized.startswith(("记住了", "记住过")):
+        return True
+    if re.search(r"把.{0,24}(记住|存入记忆|写进记忆|保存到记忆|记到记忆里|记进记忆)", normalized):
+        return True
+    return False
+
+
+def _extract_explicit_identity_memory(text: str):
+    normalized = " ".join((text or "").split())
+    if not normalized:
+        return None
+
+    patterns = (
+        r"(?:我叫|我的名字是|叫我|请叫我|你可以叫我)\s*([A-Za-z0-9_\u4e00-\u9fff·\-]{1,24})",
+        r"记住(?:我叫|我的名字是|叫我|请叫我|你可以叫我)\s*([A-Za-z0-9_\u4e00-\u9fff·\-]{1,24})",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, normalized)
+        if not match:
+            continue
+        value = match.group(1).strip("，。！？；,.;:：\"'“”‘’()[]{}<> ")
+        if not value or value in {"一下", "一下子"}:
+            continue
+        return {
+            "key": "姓名",
+            "value": value,
+            "kind": "fact",
+            "confidence": 0.99,
+        }
+    return None
+
+
 def suggest_memories_from_turn(
     user_text: str,
     assistant_text: str,
     existing_memories: list[dict],
     max_items: int,
     min_confidence: float,
+    model_name: str | None = None,
 ):
-    if not user_text.strip():
+    user_text = (user_text or "").strip()
+    if not user_text:
+        return []
+
+    if not _has_explicit_memory_request(user_text):
         return []
 
     existing_keys = [m.get("key", "") for m in existing_memories if m.get("key")]
     system_prompt = (
-        "你是记忆抽取器。根据本轮用户输入和助手回复，提取适合长期保存的用户记忆。"
-        "只提取稳定偏好、长期事实或固定指令，不要提取临时任务。"
+        "你是记忆抽取器。只有在用户明确要求记住/存入记忆时，才提取适合长期保存的用户记忆。"
+        "优先提取姓名、长期偏好、固定事实或明确长期指令，不要提取临时任务。"
         "输出必须是 JSON 数组，每项字段为 key,value,kind,confidence。"
         "kind 只能是 preference/fact/instruction，confidence 范围 0-1。"
         "如果没有可提取记忆，输出 []。"
@@ -738,8 +805,14 @@ def suggest_memories_from_turn(
         f"最多输出 {max_items} 条记忆。"
     )
 
+    model = (model_name or settings.openai_model).strip()
+    candidates = []
+    direct_identity = _extract_explicit_identity_memory(user_text)
+    if direct_identity:
+        candidates.append(direct_identity)
+
     resp = client.chat.completions.create(
-        model=settings.openai_model,
+        model=model,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -747,5 +820,56 @@ def suggest_memories_from_turn(
     )
     raw_text = resp.choices[0].message.content or "[]"
     raw_json = _extract_json_blob(raw_text)
-    candidates = _normalize_candidates(raw_json, min_confidence)
+    model_candidates = _normalize_candidates(raw_json, min_confidence)
+
+    seen_keys = {item["key"] for item in candidates if item.get("key")}
+    for item in model_candidates:
+        key = item.get("key", "")
+        if key and key in seen_keys:
+            continue
+        candidates.append(item)
+        if key:
+            seen_keys.add(key)
+        if len(candidates) >= max_items:
+            break
+
     return candidates[:max_items]
+
+
+def suggest_title_from_first_qa(
+    user_text: str,
+    assistant_text: str,
+    max_len: int = 18,
+    model_name: str | None = None,
+) -> str:
+    user_text = (user_text or "").strip()
+    assistant_text = (assistant_text or "").strip()
+    if not user_text:
+        return ""
+
+    model = (model_name or settings.openai_model).strip()
+    system_prompt = (
+        "你是对话标题生成器。请根据首轮问答生成一个简洁、具体的中文标题。"
+        "要求：仅输出标题本身，不要引号和解释；避免口头词；长度不超过 18 个中文字符。"
+    )
+    user_prompt = (
+        f"用户首问：{user_text[:300]}\n"
+        f"助手首答：{assistant_text[:600]}\n"
+        "请输出标题："
+    )
+    resp = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    )
+    raw = (resp.choices[0].message.content or "").strip()
+    if not raw:
+        return ""
+    title = raw.splitlines()[0].strip().strip("\"'“”‘’")
+    title = re.sub(r"^(请问|帮我|我想|想要|能否|可以吗)\s*", "", title)
+    title = " ".join(title.split())
+    if len(title) > max_len:
+        title = title[:max_len].rstrip()
+    return title

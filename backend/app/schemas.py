@@ -40,6 +40,7 @@ class SendMessageReq(BaseModel):
     content: str
     attachments: list[dict] = Field(default_factory=list)
     user_id: str = "default"
+    model: str | None = None
 
 
 class GenerateImageReq(BaseModel):

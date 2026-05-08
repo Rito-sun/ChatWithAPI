@@ -25,12 +25,15 @@ const state = {
     style: "vivid",
     n: 1,
   },
+  chatModel: "gpt-5.4",
+  chatModelOptions: ["gpt-5.4", "gpt-5.4-mini", "gpt-4o-mini"],
   autoScrollLockedToBottom: true,
   draftsByConversation: {},
   runStateByConversation: {},
   questionAnchorsByConversation: {},
   activeQuestionNav: false,
   contextInfoByConversation: {},
+  sidebarCollapsed: localStorage.getItem("sidebarCollapsed") === "1",
 };
 
 const el = {
@@ -38,6 +41,8 @@ const el = {
   chatInner: document.getElementById("chatInner"),
   chat: document.getElementById("chat"),
   newChatBtn: document.getElementById("newChatBtn"),
+  sidebarToggleBtn: document.getElementById("sidebarToggleBtn"),
+  appShell: document.getElementById("appShell"),
   memoryBtn: document.getElementById("memoryBtn"),
   renameBtn: document.getElementById("renameBtn"),
   deleteBtn: document.getElementById("deleteBtn"),
@@ -45,6 +50,8 @@ const el = {
   fileBtn: document.getElementById("fileBtn"),
   chatModeBtn: document.getElementById("chatModeBtn"),
   imageModeBtn: document.getElementById("imageModeBtn"),
+  chatModelWrap: document.getElementById("chatModelWrap"),
+  chatModelSelect: document.getElementById("chatModelSelect"),
   imageCountWrap: document.getElementById("imageCountWrap"),
   imageCountSelect: document.getElementById("imageCountSelect"),
   imageSizeWrap: document.getElementById("imageSizeWrap"),
@@ -91,6 +98,7 @@ function defaultComposerSnapshot() {
     draft: "",
     attachments: [],
     mode: "chat",
+    chatModel: state.chatModelOptions[0] || "gpt-5.4",
     imageOptions: {
       size: "auto",
       quality: "standard",
@@ -114,6 +122,7 @@ function saveComposerStateForConversation(id) {
   draft.draft = el.messageInput.value;
   draft.attachments = state.attachments.map((item) => ({ ...item }));
   draft.mode = state.mode;
+  draft.chatModel = state.chatModel;
   draft.imageOptions = { ...state.imageOptions };
 }
 
@@ -122,6 +131,13 @@ function restoreComposerStateForConversation(id) {
   el.messageInput.value = draft.draft || "";
   state.attachments = (draft.attachments || []).map((item) => ({ ...item }));
   state.mode = draft.mode === "image" ? "image" : "chat";
+  state.chatModel = String(draft.chatModel || defaultComposerSnapshot().chatModel);
+  if (el.chatModelSelect.querySelector(`option[value="${state.chatModel}"]`)) {
+    el.chatModelSelect.value = state.chatModel;
+  } else {
+    state.chatModel = defaultComposerSnapshot().chatModel;
+    el.chatModelSelect.value = state.chatModel;
+  }
   state.imageOptions = {
     ...defaultComposerSnapshot().imageOptions,
     ...(draft.imageOptions || {}),
@@ -291,12 +307,53 @@ function syncModeUI() {
   const imageMode = state.mode === "image";
   el.chatModeBtn.classList.toggle("active", !imageMode);
   el.imageModeBtn.classList.toggle("active", imageMode);
+  el.chatModelWrap.classList.toggle("hidden", imageMode);
   el.imageCountWrap.classList.toggle("hidden", !imageMode);
   el.imageSizeWrap.classList.toggle("hidden", !imageMode);
   el.composerHint.textContent = imageMode
     ? "生图模式：使用输入文本和可选参考图生成图片"
     : "聊天模式：回答会直接在聊天区流式输出";
   syncSendButtonUI();
+}
+
+function syncSidebarUI() {
+  const collapsed = !!state.sidebarCollapsed;
+  el.appShell.classList.toggle("sidebar-collapsed", collapsed);
+  el.sidebarToggleBtn.textContent = collapsed ? "⟩" : "⟨";
+  el.sidebarToggleBtn.title = collapsed ? "展开边栏" : "收起边栏";
+  el.sidebarToggleBtn.setAttribute("aria-label", collapsed ? "展开边栏" : "收起边栏");
+  try {
+    localStorage.setItem("sidebarCollapsed", collapsed ? "1" : "0");
+  } catch (_) {
+    // ignore
+  }
+}
+
+function renderChatModelOptions(options, defaultModel) {
+  const fallback = ["gpt-5.4", "gpt-5.4-mini", "gpt-4o-mini"];
+  const list = Array.isArray(options) && options.length ? options : fallback;
+  state.chatModelOptions = list;
+  el.chatModelSelect.innerHTML = "";
+  for (const model of list) {
+    const opt = document.createElement("option");
+    opt.value = model;
+    opt.textContent = model;
+    el.chatModelSelect.appendChild(opt);
+  }
+  const picked = (state.chatModel && list.includes(state.chatModel))
+    ? state.chatModel
+    : ((defaultModel && list.includes(defaultModel)) ? defaultModel : list[0]);
+  state.chatModel = picked;
+  el.chatModelSelect.value = picked;
+}
+
+async function loadChatModelOptions() {
+  try {
+    const data = await api("/api/models/chat");
+    renderChatModelOptions(data.options, data.default_model);
+  } catch (_) {
+    renderChatModelOptions(state.chatModelOptions, state.chatModelOptions[0]);
+  }
 }
 
 function setMode(mode) {
@@ -540,10 +597,32 @@ function currentConversation() {
   return state.conversations.find((c) => c.id === state.currentConversationId) || null;
 }
 
+function parseUtcTimestamp(value) {
+  if (!value) return null;
+  if (value instanceof Date) return value;
+  const text = String(value).trim();
+  if (!text) return null;
+  if (/[zZ]|[+-]\d{2}:\d{2}$/.test(text)) return new Date(text);
+  return new Date(`${text}Z`);
+}
+
+function formatTime(value) {
+  const d = parseUtcTimestamp(value);
+  if (!d || Number.isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "long",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(d);
+}
+
 function syncHeader() {
   const conv = currentConversation();
   el.conversationTitle.textContent = conv?.title || "未命名对话";
-  el.conversationSubTitle.textContent = conv ? `最近更新于 ${conv.updated_at || "-"}` : "多模态聊天";
+  el.conversationSubTitle.textContent = conv ? `最近更新于 ${formatTime(conv.updated_at) || "-"}` : "多模态聊天";
 }
 
 function createTextMessageNode(role, text, options = {}) {
@@ -685,18 +764,6 @@ function renderMessages(messages) {
   renderQuestionNav();
   scrollChatToBottom(true);
   updateJumpBottomVisibility();
-}
-
-function formatTime(value) {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString("zh-CN", {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 }
 
 function openRenameModal(id) {
@@ -1378,6 +1445,7 @@ async function sendChatMessage() {
       content: text,
       attachments: attachmentsForSend,
       user_id: state.userId,
+      model: state.chatModel,
     }, assistantNode, run.abortController?.signal, (textNow) => {
       partialText = textNow;
     });
@@ -1533,6 +1601,10 @@ document.addEventListener("mouseup", () => {
   stopImagePreviewDrag();
 });
 el.sendBtn.onclick = () => submitComposer({ allowStopWhenSending: true });
+el.sidebarToggleBtn.onclick = () => {
+  state.sidebarCollapsed = !state.sidebarCollapsed;
+  syncSidebarUI();
+};
 el.fileBtn.onclick = () => {
   el.fileInput.accept = "image/*,audio/*,.pdf,.doc,.docx,.txt,.md,.markdown,.csv,.xlsx,.json,text/plain,text/markdown,text/csv,application/json,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   el.fileInput.click();
@@ -1543,6 +1615,10 @@ el.chatModeBtn.onclick = () => {
 };
 el.imageModeBtn.onclick = () => {
   setMode("image");
+  saveComposerStateForConversation(state.currentConversationId);
+};
+el.chatModelSelect.onchange = () => {
+  state.chatModel = String(el.chatModelSelect.value || "gpt-5.4");
   saveComposerStateForConversation(state.currentConversationId);
 };
 el.imageCountSelect.onchange = () => {
@@ -1645,7 +1721,9 @@ document.addEventListener("keydown", (e) => {
     setStatus("后端启动中，请稍后重试。");
     return;
   }
+  await loadChatModelOptions();
   syncModeUI();
+  syncSidebarUI();
   await refreshConversations();
   await refreshMemories();
   if (state.conversations.length === 0) {
