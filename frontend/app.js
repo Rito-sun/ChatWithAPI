@@ -34,6 +34,7 @@ const state = {
   activeQuestionNav: false,
   contextInfoByConversation: {},
   sidebarCollapsed: localStorage.getItem("sidebarCollapsed") === "1",
+  messageInputComposing: false,
 };
 
 const el = {
@@ -238,9 +239,9 @@ function renderQuestionNav() {
     el.questionNav.classList.add("hidden");
     return;
   }
-  const recent = anchors.slice(-20).reverse();
+  const recent = anchors.slice(-20);
   const activeNode = findActiveQuestionNode();
-  const activeId = activeNode?.dataset?.questionId || (recent[0] && recent[0].id);
+  const activeId = activeNode?.dataset?.questionId || (recent[recent.length - 1] && recent[recent.length - 1].id);
 
   for (const item of recent) {
     const dot = document.createElement("button");
@@ -1868,8 +1869,14 @@ el.imageSizeSelect.onchange = () => {
 el.messageInput.addEventListener("input", () => {
   saveComposerStateForConversation(state.currentConversationId);
 });
+el.messageInput.addEventListener("compositionstart", () => {
+  state.messageInputComposing = true;
+});
+el.messageInput.addEventListener("compositionend", () => {
+  state.messageInputComposing = false;
+});
 el.messageInput.addEventListener("keydown", async (e) => {
-  if (e.isComposing || e.keyCode === 229) return;
+  if (state.messageInputComposing || e.isComposing) return;
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     await submitComposer({ allowStopWhenSending: false });

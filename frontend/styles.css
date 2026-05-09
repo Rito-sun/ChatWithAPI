@@ -310,20 +310,20 @@ button { border: none; cursor: pointer; }
   position: absolute;
   right: 44px;
   top: 0;
-  width: min(320px, 42vw);
-  max-height: inherit;
+  width: min(250px, 30vw);
+  max-height: 270px;
   border: 1px solid var(--border);
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.96);
   box-shadow: var(--shadow);
-  padding: 10px;
+  padding: 8px;
 }
 
 .question-nav-list {
   overflow: auto;
   display: grid;
-  gap: 6px;
-  max-height: calc(100vh - 300px);
+  gap: 5px;
+  max-height: 254px;
 }
 
 .question-nav-item {
@@ -332,8 +332,8 @@ button { border: none; cursor: pointer; }
   border: 1px solid var(--border);
   background: #fff;
   border-radius: 10px;
-  padding: 8px 10px;
-  font-size: 12px;
+  padding: 7px 9px;
+  font-size: 11px;
   line-height: 1.35;
   color: var(--text);
 }
@@ -939,7 +939,11 @@ textarea:focus { border-color: rgba(17,17,17,0.25); }
   }
   .question-nav-panel {
     right: 40px;
-    width: min(300px, 74vw);
+    width: min(240px, 72vw);
+    max-height: 240px;
+  }
+  .question-nav-list {
+    max-height: 226px;
   }
   .jump-bottom {
     right: 14px;
