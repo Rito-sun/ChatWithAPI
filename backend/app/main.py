@@ -120,13 +120,23 @@ def _has_file_intent(text: str) -> bool:
     cleaned = " ".join((text or "").split())
     if not cleaned:
         return False
+    lower = cleaned.lower()
     has_file_term = any(term in cleaned for term in ("文件", "文档", ".docx", ".txt", ".md", ".pdf", ".html")) or any(
-        term in cleaned.lower() for term in ("word", "docx", "txt", "markdown", "pdf", "html")
+        term in lower for term in ("word", "docx", "txt", "markdown", "pdf", "html")
     )
-    has_action_term = any(
-        term in cleaned for term in ("生成", "导出", "保存", "提供", "发送", "发我", "发给我", "给我", "返回", "输出", "形式", "格式", "下载")
-    )
-    return has_file_term and has_action_term
+    if not has_file_term:
+        return False
+
+    # Avoid false positives such as: "这内容是什么格式/语言"
+    if re.search(r"(什么格式|什么语言|啥格式|啥语言|是什么意思|是什么)\??$", cleaned):
+        return False
+
+    export_like_patterns = [
+        r"(生成|导出|输出|整理|制作|写成|保存|另存为).{0,20}(文件|文档|下载|word|docx|txt|markdown|md|pdf|html)",
+        r"(给我|发我|发给我|提供).{0,20}(文件|文档|word|docx|txt|markdown|md|pdf|html)",
+        r"(保存为|保存成|导出为|输出为).{0,12}(\.docx|\.txt|\.md|\.pdf|\.html|docx|txt|markdown|pdf|html)",
+    ]
+    return any(re.search(pattern, lower, re.I) for pattern in export_like_patterns)
 
 
 def _normalize_generated_file_text(text: str, preserve_markdown: bool = False) -> str:
