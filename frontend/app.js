@@ -370,6 +370,7 @@ function normalizeContent(content) {
       if (c.type === "image_url") return "[图片]";
       if (c.type === "input_audio") return "[音频]";
       if (c.type === "image") return "[生成图片]";
+      if (c.type === "file_text" || c.type === "file_blob" || c.type === "file_url") return "[文件]";
       return "";
     })
     .join("\n");
@@ -400,6 +401,108 @@ function attachmentAudioSrc(part) {
   const base64 = raw.includes(",") ? raw.split(",")[1] : raw;
   const format = String(part.format || "wav").toLowerCase();
   return `data:audio/${format};base64,${base64}`;
+}
+
+function filePartName(part) {
+  const raw = String(part?.name || "").trim();
+  if (raw) return raw;
+  const mime = String(part?.mime || "").toLowerCase();
+  if (mime.includes("markdown")) return "未命名文件.md";
+  if (mime.includes("html")) return "未命名文件.html";
+  if (mime.includes("csv")) return "未命名文件.csv";
+  if (mime.includes("json")) return "未命名文件.json";
+  if (mime.includes("pdf")) return "未命名文件.pdf";
+  if (mime.includes("word")) return "未命名文件.docx";
+  if (mime.includes("presentation") || mime.includes("powerpoint")) return "未命名文件.pptx";
+  if (mime.includes("sheet")) return "未命名文件.xlsx";
+  if (mime.startsWith("text/")) return "未命名文件.txt";
+  return "未命名文件";
+}
+
+function filePartMime(part) {
+  return String(part?.mime || part?.type || "application/octet-stream").trim() || "application/octet-stream";
+}
+
+function filePartLabel(part) {
+  const mime = filePartMime(part);
+  if (mime.includes("markdown")) return "Markdown 文档";
+  if (mime.includes("html")) return "HTML 文档";
+  if (mime.includes("csv")) return "CSV 文件";
+  if (mime.includes("json")) return "JSON 文件";
+  if (mime.includes("pdf")) return "PDF 文件";
+  if (mime.includes("word")) return "Word 文档";
+  if (mime.includes("presentation") || mime.includes("powerpoint")) return "PowerPoint 演示文稿";
+  if (mime.includes("sheet")) return "Excel 表格";
+  if (mime.startsWith("text/")) return "文本文件";
+  return "文件";
+}
+
+async function fetchBlobFromSource(src) {
+  const res = await fetch(src);
+  if (!res.ok) {
+    throw new Error("文件加载失败");
+  }
+  return res.blob();
+}
+
+function downloadBlob(blob, filename) {
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objectUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
+async function downloadFilePart(part) {
+  const name = filePartName(part);
+  try {
+    if (part?.type === "file_text") {
+      const text = String(part.text || "");
+      const blob = new Blob([text], { type: filePartMime(part) || "text/plain;charset=utf-8" });
+      downloadBlob(blob, name);
+      setStatus("文件已开始下载");
+      return;
+    }
+    if (part?.type === "file_blob") {
+      const data = String(part.data || "");
+      if (data.startsWith("data:")) {
+        const blob = await fetchBlobFromSource(data);
+        downloadBlob(blob, name);
+        setStatus("文件已开始下载");
+        return;
+      }
+      if (data) {
+        const blob = new Blob([data], { type: filePartMime(part) || "application/octet-stream" });
+        downloadBlob(blob, name);
+        setStatus("文件已开始下载");
+        return;
+      }
+    }
+    if (part?.type === "file_url") {
+      const url = String(part.url || "").trim();
+      if (!url) throw new Error("文件地址为空");
+      if (url.startsWith("data:")) {
+        const blob = await fetchBlobFromSource(url);
+        downloadBlob(blob, name);
+        setStatus("文件已开始下载");
+        return;
+      }
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setStatus("文件已开始下载");
+      return;
+    }
+    throw new Error("不支持下载该文件类型");
+  } catch (e) {
+    setStatus(`下载失败: ${e.message}`);
+  }
 }
 
 function getFileNameFromImageSrc(src) {
@@ -662,6 +765,24 @@ function createImageMessageNode(contentParts) {
 function createAttachmentNode(part) {
   if (!part || !part.type) return null;
 
+  if (part.type === "image") {
+    const src = imagePartToSrc(part);
+    if (!src) return null;
+    const wrap = document.createElement("button");
+    wrap.type = "button";
+    wrap.className = "attach-thumb-btn generated-image-btn";
+    wrap.title = "点击预览";
+    wrap.onclick = () => openImagePreview(src);
+
+    const img = document.createElement("img");
+    img.className = "attach-thumb generated-image-thumb";
+    img.src = src;
+    img.alt = "生成图片";
+    img.loading = "lazy";
+    wrap.appendChild(img);
+    return wrap;
+  }
+
   if (part.type === "image_url") {
     const src = attachmentImageSrc(part);
     if (!src) return null;
@@ -698,6 +819,49 @@ function createAttachmentNode(part) {
       audio.src = src;
       card.appendChild(audio);
     }
+    return card;
+  }
+
+  if (part.type === "file_text" || part.type === "file_blob" || part.type === "file_url") {
+    const card = document.createElement("div");
+    card.className = "attach-card file-card";
+
+    const icon = document.createElement("div");
+    icon.className = "file-card-icon";
+    icon.textContent = "文件";
+
+    const body = document.createElement("div");
+    body.className = "file-card-body";
+
+    const title = document.createElement("div");
+    title.className = "file-card-title";
+    title.textContent = filePartName(part);
+
+    const meta = document.createElement("div");
+    meta.className = "file-card-meta";
+    meta.textContent = filePartLabel(part);
+
+    body.appendChild(title);
+    body.appendChild(meta);
+
+    const actions = document.createElement("div");
+    actions.className = "file-card-actions";
+
+    const downloadBtn = document.createElement("button");
+    downloadBtn.type = "button";
+    downloadBtn.className = "mini-btn file-download-btn";
+    downloadBtn.textContent = "下载";
+    downloadBtn.onclick = (e) => {
+      e.stopPropagation();
+      downloadFilePart(part);
+    };
+
+    actions.appendChild(downloadBtn);
+
+    card.appendChild(icon);
+    card.appendChild(body);
+    card.appendChild(actions);
+    card.onclick = () => downloadFilePart(part);
     return card;
   }
 
@@ -740,8 +904,8 @@ function createStructuredMessageNode(role, contentParts) {
 
 function createMessageNode(role, content) {
   if (Array.isArray(content)) {
-    const isImageMessage = content.some((c) => c.type === "image");
-    if (isImageMessage) return createImageMessageNode(content);
+    const onlyImages = content.length > 0 && content.every((c) => c.type === "image");
+    if (onlyImages) return createImageMessageNode(content);
     return createStructuredMessageNode(role, content);
   }
   return createTextMessageNode(role, normalizeContent(content));
@@ -1140,6 +1304,7 @@ async function fileToAttachment(file) {
   const lowerName = (file.name || "").toLowerCase();
   const isTxt = lowerName.endsWith(".txt") || file.type === "text/plain";
   const isMarkdown = lowerName.endsWith(".md") || lowerName.endsWith(".markdown") || file.type === "text/markdown";
+  const isHtml = lowerName.endsWith(".html") || lowerName.endsWith(".htm") || file.type === "text/html";
   const isCsv = lowerName.endsWith(".csv") || file.type === "text/csv";
   const isJson = lowerName.endsWith(".json") || file.type === "application/json";
   const isXlsx = lowerName.endsWith(".xlsx")
@@ -1148,6 +1313,9 @@ async function fileToAttachment(file) {
   const isDoc = lowerName.endsWith(".doc") || file.type === "application/msword";
   const isDocx = lowerName.endsWith(".docx")
     || file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const isPpt = lowerName.endsWith(".ppt") || file.type === "application/vnd.ms-powerpoint";
+  const isPptx = lowerName.endsWith(".pptx")
+    || file.type === "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
   if (isImage) {
     const base64 = await new Promise((resolve, reject) => {
@@ -1181,7 +1349,7 @@ async function fileToAttachment(file) {
     };
   }
 
-  if (isTxt || isMarkdown || isCsv || isJson) {
+  if (isTxt || isMarkdown || isHtml || isCsv || isJson) {
     const text = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ""));
@@ -1193,12 +1361,14 @@ async function fileToAttachment(file) {
       name: file.name,
       text: text.slice(0, 12000),
       mime: file.type || (
-        isMarkdown ? "text/markdown" : (isCsv ? "text/csv" : (isJson ? "application/json" : "text/plain"))
+        isMarkdown
+          ? "text/markdown"
+          : (isHtml ? "text/html" : (isCsv ? "text/csv" : (isJson ? "application/json" : "text/plain")))
       ),
     };
   }
 
-  if (isPdf || isDoc || isDocx || isXlsx) {
+  if (isPdf || isDoc || isDocx || isXlsx || isPpt || isPptx) {
     const dataUrl = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ""));
@@ -1303,6 +1473,7 @@ async function streamChatReply(conversationId, payload, assistantNode, signal, o
   let buffer = "";
   let done = false;
   let fullText = "";
+  let donePayload = null;
 
   while (!done) {
     const { value, done: streamDone } = await reader.read();
@@ -1320,6 +1491,7 @@ async function streamChatReply(conversationId, payload, assistantNode, signal, o
       if (parsed.event === "done") {
         try {
           const doneObj = JSON.parse(parsed.data || "{}");
+          donePayload = doneObj;
           if (doneObj.debug_info) {
             state.contextInfoByConversation[conversationId] = doneObj.debug_info;
             if (state.currentConversationId === conversationId) {
@@ -1357,7 +1529,7 @@ async function streamChatReply(conversationId, payload, assistantNode, signal, o
   }
 
   updateStreamingAssistantNode(assistantNode, fullText, true);
-  return fullText;
+  return { text: fullText, donePayload };
 }
 
 function isAbortError(err) {
@@ -1441,7 +1613,7 @@ async function sendChatMessage() {
     state.attachments = [];
     renderAttachments();
 
-    await streamChatReply(conversationId, {
+    const streamResult = await streamChatReply(conversationId, {
       content: text,
       attachments: attachmentsForSend,
       user_id: state.userId,
@@ -1449,6 +1621,22 @@ async function sendChatMessage() {
     }, assistantNode, run.abortController?.signal, (textNow) => {
       partialText = textNow;
     });
+
+    const assistantMessage = streamResult?.donePayload?.assistant_message;
+    const assistantParts = Array.isArray(assistantMessage?.content) ? assistantMessage.content : [];
+    if (assistantNode && assistantParts.length > 0) {
+      const ackPart = assistantParts.find((part) => part?.type === "text" && String(part?.text || "").trim());
+      if (ackPart) {
+        updateStreamingAssistantNode(assistantNode, String(ackPart.text || ""), true);
+      }
+      for (const part of assistantParts) {
+        if (part?.type === "file_blob" || part?.type === "file_text" || part?.type === "file_url") {
+          const node = createAttachmentNode(part);
+          if (node) assistantNode.appendChild(node);
+        }
+      }
+      scrollChatToBottom();
+    }
 
     await refreshConversations();
     setStatus("");
@@ -1606,7 +1794,7 @@ el.sidebarToggleBtn.onclick = () => {
   syncSidebarUI();
 };
 el.fileBtn.onclick = () => {
-  el.fileInput.accept = "image/*,audio/*,.pdf,.doc,.docx,.txt,.md,.markdown,.csv,.xlsx,.json,text/plain,text/markdown,text/csv,application/json,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  el.fileInput.accept = "image/*,audio/*,.pdf,.doc,.docx,.ppt,.pptx,.txt,.md,.markdown,.html,.htm,.csv,.xlsx,.json,text/plain,text/markdown,text/html,text/csv,application/json,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   el.fileInput.click();
 };
 el.chatModeBtn.onclick = () => {
@@ -1656,6 +1844,35 @@ el.messageInput.addEventListener("keydown", async (e) => {
     e.preventDefault();
     await submitComposer({ allowStopWhenSending: false });
   }
+});
+el.messageInput.addEventListener("paste", async (e) => {
+  const clipboard = e.clipboardData;
+  if (!clipboard) return;
+
+  const files = [];
+  const items = Array.from(clipboard.items || []);
+  for (const item of items) {
+    if (!item || item.kind !== "file") continue;
+    if (!item.type || !item.type.startsWith("image/")) continue;
+    const f = item.getAsFile();
+    if (f) files.push(f);
+  }
+  if (!files.length && clipboard.files && clipboard.files.length) {
+    for (const f of Array.from(clipboard.files)) {
+      if (f && f.type && f.type.startsWith("image/")) files.push(f);
+    }
+  }
+  if (!files.length) return;
+
+  e.preventDefault();
+
+  for (const f of files) {
+    const at = await fileToAttachment(f);
+    if (at) state.attachments.push(at);
+  }
+  renderAttachments();
+  saveComposerStateForConversation(state.currentConversationId);
+  setStatus(`已粘贴 ${files.length} 张图片`);
 });
 
 el.fileInput.addEventListener("change", async (e) => {

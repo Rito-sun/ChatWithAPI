@@ -3,6 +3,7 @@ import re
 import time
 from base64 import b64decode, b64encode
 from io import BytesIO
+import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 import tiktoken
@@ -187,6 +188,9 @@ def _message_text_for_token_count(content):
             parts.append("[generated_image]")
         elif part_type == "input_audio":
             parts.append("[audio]")
+        elif part_type in {"file_text", "file_blob", "file_url"}:
+            name = str(item.get("name", "file")).strip() or "file"
+            parts.append(f"[file:{name}]")
     return "\n".join(parts)
 
 
@@ -222,6 +226,38 @@ def _extract_docx_text(raw: bytes):
     xml = xml.replace("</w:p>", "\n").replace("</w:tr>", "\n")
     txt = re.sub(r"<[^>]+>", "", xml)
     return re.sub(r"\n{3,}", "\n\n", txt).strip()
+
+
+def _extract_pptx_text(raw: bytes):
+    try:
+        with ZipFile(BytesIO(raw)) as zf:
+            slide_names = [
+                name for name in zf.namelist()
+                if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)
+            ]
+            slide_names.sort(key=lambda name: int(re.search(r"slide(\d+)\.xml$", name).group(1)))
+
+            texts = []
+            ns = {
+                "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+                "p": "http://schemas.openxmlformats.org/presentationml/2006/main",
+            }
+            for slide_name in slide_names:
+                try:
+                    slide_xml = zf.read(slide_name)
+                    root = ET.fromstring(slide_xml)
+                except Exception:
+                    continue
+                slide_text = []
+                for node in root.findall(".//a:t", ns):
+                    value = (node.text or "").strip()
+                    if value:
+                        slide_text.append(value)
+                if slide_text:
+                    texts.append("\n".join(slide_text))
+            return "\n\n".join(texts).strip()
+    except Exception:
+        return ""
 
 
 def _extract_pdf_text(raw: bytes):
@@ -290,12 +326,16 @@ def _file_attachment_to_text(item: dict):
         return _decode_text_bytes(raw)
     if lower_name.endswith(".docx"):
         return _extract_docx_text(raw)
+    if lower_name.endswith(".pptx"):
+        return _extract_pptx_text(raw)
     if lower_name.endswith(".xlsx"):
         return _extract_xlsx_text(raw)
     if lower_name.endswith(".pdf"):
         return _extract_pdf_text(raw)
     if lower_name.endswith(".doc"):
         return _decode_text_bytes(raw)
+    if lower_name.endswith(".ppt"):
+        return ""
 
     mime = str(item.get("mime", "")).lower()
     if mime.startswith("text/"):
@@ -304,6 +344,8 @@ def _file_attachment_to_text(item: dict):
         return _decode_text_bytes(raw)
     if mime in {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}:
         return _extract_xlsx_text(raw)
+    if mime in {"application/vnd.openxmlformats-officedocument.presentationml.presentation"}:
+        return _extract_pptx_text(raw)
     return ""
 
 
@@ -386,7 +428,7 @@ def build_user_content(text: str, attachments: list[dict]):
                 content.append(
                     {
                         "type": "text",
-                        "text": f"附件《{name}》已上传，但内容无法解析，请优先使用 txt/docx/pdf 或直接粘贴关键文本。",
+                        "text": f"附件《{name}》已上传，但内容无法解析，请优先使用 txt/md/html/docx/pdf 或直接粘贴关键文本。",
                     }
                 )
     return content
@@ -401,6 +443,10 @@ def serialize_content(content):
             item = item.model_dump()
         if isinstance(item, dict) and item.get("type") == "image":
             serialized.append({"type": "text", "text": "[generated_image]"})
+            continue
+        if isinstance(item, dict) and item.get("type") in {"file_text", "file_blob", "file_url"}:
+            name = str(item.get("name", "file")).strip() or "file"
+            serialized.append({"type": "text", "text": f"[file:{name}]"})
             continue
         serialized.append(item)
     return serialized
@@ -482,6 +528,47 @@ def ask_model_with_messages(messages: list[dict], model_name: str | None = None)
         messages=messages,
     )
     return resp.choices[0].message.content or ""
+
+
+def synthesize_file_body(
+    user_text: str,
+    assistant_text: str,
+    file_format: str,
+    model_name: str | None = None,
+) -> str:
+    model = (model_name or settings.openai_model).strip()
+    fmt = (file_format or "").strip().lower() or "txt"
+    if fmt not in {"txt", "md", "pdf", "html", "docx"}:
+        fmt = "txt"
+
+    if fmt == "md":
+        format_hint = "Markdown"
+    elif fmt == "html":
+        format_hint = "HTML body fragment"
+    else:
+        format_hint = "plain text"
+
+    system_prompt = (
+        "你是文件正文生成器。你的任务是把用户需求和上一轮回答整理成可直接写入文件的正文。"
+        f"目标文件格式是 {fmt}，请输出适合 {format_hint} 的内容。"
+        "只输出正文，不要前言、解释、道歉、总结、标题说明、代码块围栏或 Markdown 外壳。"
+        "如果上一轮回答里有说明性文字，只保留实际内容。"
+        "如果用户要求的是诗词、列表或分段内容，请直接按最终文件内容排版。"
+    )
+    user_prompt = (
+        f"用户需求:\n{user_text.strip()}\n\n"
+        f"上一轮回答:\n{assistant_text.strip()}\n\n"
+        "请输出可直接保存到文件的正文："
+    )
+    resp = client.chat.completions.create(
+        model=model,
+        temperature=0,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    )
+    return (resp.choices[0].message.content or "").strip()
 
 
 def stream_model_with_messages(messages: list[dict], model_name: str | None = None):

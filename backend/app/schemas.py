@@ -4,11 +4,15 @@ from pydantic import BaseModel, Field
 
 
 class ContentPart(BaseModel):
-    type: Literal["text", "image_url", "input_audio", "image"]
+    type: Literal["text", "image_url", "input_audio", "image", "file_text", "file_blob", "file_url"]
     text: str | None = None
     image_url: dict | None = None
     input_audio: dict | None = None
     image: dict | None = None
+    name: str | None = None
+    mime: str | None = None
+    data: str | None = None
+    url: str | None = None
 
 
 class ChatMessage(BaseModel):
