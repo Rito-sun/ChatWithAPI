@@ -326,8 +326,17 @@ def _build_file_text_attachment(filename_base: str, body_text: str, ext: str, mi
 
 
 def _build_html_attachment(filename_base: str, body_text: str) -> dict:
+    raw = (body_text or "").strip()
+    lower_raw = raw.lower()
+    # If model already returned a full HTML document, keep it as-is.
+    if "<html" in lower_raw or "<!doctype html" in lower_raw:
+        return _build_file_text_attachment(filename_base, raw, "html", "text/html")
+
     title = xml_escape(_safe_filename_base(filename_base))
-    body = xml_escape(body_text or "").replace("\n", "<br/>\n")
+    # For HTML export, keep model-generated HTML fragment as raw markup.
+    # This avoids rendering source code as plain text when model returns
+    # tags like <style>/<div>/<script> without outer <html>.
+    body = body_text or ""
     html_doc = (
         "<!doctype html>\n"
         "<html lang=\"zh-CN\">\n"

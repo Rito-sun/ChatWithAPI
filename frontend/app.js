@@ -93,6 +93,21 @@ function setStatus(text) {
   el.status.textContent = text || "";
 }
 
+function detectRequestedFileFormat(text) {
+  const cleaned = String(text || "").trim();
+  if (!cleaned) return null;
+  const lower = cleaned.toLowerCase();
+  const hasAction = /(生成|导出|输出|做成|保存为|写成|export|save|generate|output)/i.test(cleaned);
+  const hasFileTerm = /(文件|文档|word|docx|txt|markdown|md|pdf|html)/i.test(cleaned);
+  if (!hasAction || !hasFileTerm) return null;
+  if (lower.includes(".docx") || lower.includes("docx") || lower.includes("word")) return "docx";
+  if (lower.includes(".txt") || lower.includes("txt")) return "txt";
+  if (lower.includes(".md") || lower.includes("markdown")) return "md";
+  if (lower.includes(".pdf") || lower.includes("pdf")) return "pdf";
+  if (lower.includes(".html") || lower.includes(".htm") || lower.includes("html")) return "html";
+  return "docx";
+}
+
 function defaultComposerSnapshot() {
   return {
     draft: "",
@@ -1409,8 +1424,8 @@ function appendUserMessagePreview(text, attachments) {
   updateJumpBottomVisibility();
 }
 
-function createStreamingAssistantNode() {
-  const node = createTextMessageNode("assistant", "正在思考...", { withAssistantControls: false });
+function createStreamingAssistantNode(initialText = "正在思考...") {
+  const node = createTextMessageNode("assistant", initialText, { withAssistantControls: false });
   node.dataset.streaming = "1";
   el.chatInner.appendChild(node);
   scrollChatToBottom();
@@ -1454,7 +1469,8 @@ function parseSSEEvent(raw) {
   return { event, data };
 }
 
-async function streamChatReply(conversationId, payload, assistantNode, signal, onDelta) {
+async function streamChatReply(conversationId, payload, assistantNode, signal, onDelta, options = {}) {
+  const suppressDeltaRender = !!options.suppressDeltaRender;
   const res = await fetch(`/api/conversations/${conversationId}/messages/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1520,7 +1536,9 @@ async function streamChatReply(conversationId, payload, assistantNode, signal, o
         const delta = data.delta || "";
         if (!delta) continue;
         fullText += delta;
-        updateStreamingAssistantNode(assistantNode, fullText, false);
+        if (!suppressDeltaRender) {
+          updateStreamingAssistantNode(assistantNode, fullText, false);
+        }
         if (onDelta) onDelta(fullText);
       } catch (_) {
         // ignore bad chunks
@@ -1528,7 +1546,9 @@ async function streamChatReply(conversationId, payload, assistantNode, signal, o
     }
   }
 
-  updateStreamingAssistantNode(assistantNode, fullText, true);
+  if (!suppressDeltaRender) {
+    updateStreamingAssistantNode(assistantNode, fullText, true);
+  }
   return { text: fullText, donePayload };
 }
 
@@ -1604,11 +1624,17 @@ async function sendChatMessage() {
   setStatus("");
   const attachmentsForSend = state.attachments.map((item) => ({ ...item }));
   const attachmentsForPreview = [...state.attachments];
+  const requestedFileFormat = detectRequestedFileFormat(text);
+  const fileGenerationMode = !!requestedFileFormat;
   let assistantNode = null;
   let partialText = "";
   try {
     appendUserMessagePreview(text, attachmentsForPreview);
-    assistantNode = createStreamingAssistantNode();
+    assistantNode = createStreamingAssistantNode(
+      fileGenerationMode
+        ? `正在生成 ${requestedFileFormat.toUpperCase()} 文件，请稍候...`
+        : "正在思考..."
+    );
     el.messageInput.value = "";
     state.attachments = [];
     renderAttachments();
@@ -1620,7 +1646,7 @@ async function sendChatMessage() {
       model: state.chatModel,
     }, assistantNode, run.abortController?.signal, (textNow) => {
       partialText = textNow;
-    });
+    }, { suppressDeltaRender: fileGenerationMode });
 
     const assistantMessage = streamResult?.donePayload?.assistant_message;
     const assistantParts = Array.isArray(assistantMessage?.content) ? assistantMessage.content : [];
@@ -1643,7 +1669,11 @@ async function sendChatMessage() {
   } catch (e) {
     if (isAbortError(e)) {
       if (assistantNode) {
-        updateStreamingAssistantNode(assistantNode, partialText, true);
+        updateStreamingAssistantNode(
+          assistantNode,
+          fileGenerationMode ? "已停止文件生成" : partialText,
+          true
+        );
       }
       setStatus("已停止");
       return;
