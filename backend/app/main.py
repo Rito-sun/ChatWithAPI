@@ -2,6 +2,7 @@
 import json
 import re
 import sys
+import time
 from base64 import b64encode
 from datetime import datetime, timezone
 from io import BytesIO
@@ -898,16 +899,25 @@ def stream_message(conversation_id: str, req: SendMessageReq):
         summary_triggered=estimated_tokens >= trigger_tokens and len(history_for_model) > settings.summary_recent_messages,
         summary_updated=False,
     )
+    assistant_message_id = db.add_message(conversation_id, "assistant", "正在生成...")
 
     def event_stream():
         full = []
+        last_persist_at = time.monotonic()
+        last_persist_len = 0
         try:
             for token in stream_model_with_messages(context_messages, model_name=selected_model):
                 full.append(token)
+                now_mono = time.monotonic()
+                current_len = len(full)
+                if (now_mono - last_persist_at) >= 0.8 or (current_len - last_persist_len) >= 24:
+                    db.update_message_content(assistant_message_id, "".join(full))
+                    last_persist_at = now_mono
+                    last_persist_len = current_len
                 yield f"data: {json.dumps({'delta': token}, ensure_ascii=False)}\n\n"
             final_text = "".join(full)
             assistant_content = _build_assistant_content(req.content, final_text, selected_model)
-            db.add_message(conversation_id, "assistant", assistant_content)
+            db.update_message_content(assistant_message_id, assistant_content)
 
             if title_needs_auto:
                 user_text_for_title = req.content.strip()
@@ -949,6 +959,11 @@ def stream_message(conversation_id: str, req: SendMessageReq):
 
             yield f"event: done\ndata: {json.dumps({'ok': True, 'debug_info': debug_info.model_dump(), 'assistant_message': ChatMessage(role='assistant', content=assistant_content).model_dump()}, ensure_ascii=False)}\n\n"
         except Exception as exc:
+            if full:
+                try:
+                    db.update_message_content(assistant_message_id, "".join(full))
+                except Exception:
+                    pass
             err = f"{type(exc).__name__}: {exc}"
             yield f"event: error\ndata: {json.dumps({'error': err}, ensure_ascii=False)}\n\n"
 

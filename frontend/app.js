@@ -1963,6 +1963,12 @@ document.addEventListener("click", () => {
     renderConversations();
   }
 });
+window.addEventListener("beforeunload", (e) => {
+  if (currentRunState().sending) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !el.imagePreview.classList.contains("hidden")) {
     closeImagePreview();

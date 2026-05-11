@@ -241,6 +241,15 @@ class DB:
                 "UPDATE conversations SET updated_at = ? WHERE id = ?",
                 (now, conversation_id),
             )
+        return message_id
+
+    def update_message_content(self, message_id: str, content) -> bool:
+        with self._conn() as conn:
+            result = conn.execute(
+                "UPDATE messages SET content_json = ? WHERE id = ?",
+                (json.dumps(_jsonable(content), ensure_ascii=False), message_id),
+            )
+            return result.rowcount > 0
 
     def list_memories(self, user_id: str):
         with self._conn() as conn:
