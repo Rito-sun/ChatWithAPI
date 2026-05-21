@@ -98,8 +98,14 @@ function detectRequestedFileFormat(text) {
   const cleaned = String(text || "").trim();
   if (!cleaned) return null;
   const lower = cleaned.toLowerCase();
-  const hasAction = /(生成|导出|输出|做成|保存为|写成|export|save|generate|output)/i.test(cleaned);
+  const hasAction = /(生成|导出|输出|做成|保存为|写成|整理成|整理为|制作成|转换成|改成|export|save|generate|output)/i.test(cleaned);
   const hasFileTerm = /(文件|文档|word|docx|txt|markdown|md|pdf|html)/i.test(cleaned);
+  const looksLikeCode = /```/.test(cleaned)
+    || cleaned.split("\n").filter(Boolean).length >= 8
+    || /(?:class|def|import|from|return|const|let|var|function|if|else|for|while|try|catch|SELECT|INSERT|UPDATE|DELETE|CREATE)/i.test(cleaned);
+  if (looksLikeCode && !/(生成|导出|输出|做成|保存为|写成|整理成|整理为|制作成|转换成|改成).{0,16}(文件|文档|word|docx|txt|markdown|md|pdf|html)/i.test(cleaned)) {
+    return null;
+  }
   if (!hasAction || !hasFileTerm) return null;
   if (lower.includes(".docx") || lower.includes("docx") || lower.includes("word")) return "docx";
   if (lower.includes(".txt") || lower.includes("txt")) return "txt";

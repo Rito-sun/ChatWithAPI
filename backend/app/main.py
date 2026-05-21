@@ -117,6 +117,52 @@ def _extract_file_topic(text: str) -> str:
     return candidate
 
 
+def _looks_like_code_sample(text: str) -> bool:
+    cleaned = " ".join((text or "").split())
+    if not cleaned:
+        return False
+    if "```" in text:
+        return True
+
+    lines = [line.rstrip() for line in (text or "").splitlines() if line.strip()]
+    if len(lines) >= 8:
+        return True
+
+    codeish = 0
+    for line in lines:
+        s = line.strip()
+        if not s:
+            continue
+        if re.match(r"^\s{4,}", line) or re.match(r"^\t", line):
+            codeish += 1
+            continue
+        if re.search(r"[{}();=<>\[\]]", s):
+            codeish += 1
+            continue
+        if re.search(
+            r"\b(?:class|def|import|from|return|const|let|var|function|public|private|package|namespace|"
+            r"if|else|elif|for|while|try|catch|except|switch|case|SELECT|INSERT|UPDATE|DELETE|CREATE)\b",
+            s,
+            re.I,
+        ):
+            codeish += 1
+    return codeish >= 4 or (len(lines) >= 5 and codeish >= max(2, len(lines) // 3))
+
+
+def _has_explicit_file_export_intent(text: str) -> bool:
+    cleaned = " ".join((text or "").split())
+    if not cleaned:
+        return False
+    lower = cleaned.lower()
+    patterns = [
+        r"(生成|导出|输出|整理成|整理为|制作成|写成|保存为|保存成|另存为|转换成|改成).{0,16}(文件|文档|word|docx|txt|markdown|md|pdf|html)",
+        r"(生成|导出|输出|整理成|整理为|制作成|写成|保存为|保存成|另存为|转换成|改成).{0,16}(\.docx|\.txt|\.md|\.pdf|\.html|docx|txt|markdown|pdf|html|word)",
+        r"(文件|文档).{0,12}(生成|导出|保存|输出|另存为|下载)",
+        r"(下载).{0,16}(文件|文档|word|docx|txt|markdown|md|pdf|html)",
+    ]
+    return any(re.search(pattern, lower, re.I) for pattern in patterns)
+
+
 def _has_file_intent(text: str) -> bool:
     cleaned = " ".join((text or "").split())
     if not cleaned:
@@ -132,10 +178,15 @@ def _has_file_intent(text: str) -> bool:
     if re.search(r"(什么格式|什么语言|啥格式|啥语言|是什么意思|是什么)\??$", cleaned):
         return False
 
+    # Code review / debugging requests should stay in normal chat unless the user
+    # explicitly asks to export the result into a file.
+    if _looks_like_code_sample(text) and not _has_explicit_file_export_intent(text):
+        return False
+
     export_like_patterns = [
-        r"(生成|导出|输出|整理|制作|写成|保存|另存为).{0,20}(文件|文档|下载|word|docx|txt|markdown|md|pdf|html)",
+        r"(生成|导出|输出|整理成|整理为|制作成|写成|保存为|保存成|另存为|转换成|改成).{0,20}(文件|文档|下载|word|docx|txt|markdown|md|pdf|html)",
         r"(给我|发我|发给我|提供).{0,20}(文件|文档|word|docx|txt|markdown|md|pdf|html)",
-        r"(保存为|保存成|导出为|输出为).{0,12}(\.docx|\.txt|\.md|\.pdf|\.html|docx|txt|markdown|pdf|html)",
+        r"(保存为|保存成|导出为|输出为|整理成|整理为|转换成|改成).{0,12}(\.docx|\.txt|\.md|\.pdf|\.html|docx|txt|markdown|pdf|html|word)",
     ]
     return any(re.search(pattern, lower, re.I) for pattern in export_like_patterns)
 
