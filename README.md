@@ -42,7 +42,7 @@ uvicorn backend.app.main:app --reload
 5. 打开浏览器
 
 ```text
-http://127.0.0.1:8000
+http://127.0.0.1:<PORT>
 ```
 
 ## 环境变量

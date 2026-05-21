@@ -58,7 +58,11 @@ if (Test-Path $releaseDir) {
 New-Item -ItemType Directory -Path $releaseDir | Out-Null
 
 Copy-Item -Recurse "$distDir\\*" $releaseDir
-Copy-Item ".env.example" "$releaseDir\\.env"
+if (Test-Path ".env") {
+    Copy-Item ".env" "$releaseDir\\.env" -Force
+} else {
+    Copy-Item ".env.example" "$releaseDir\\.env" -Force
+}
 
 $runBat = @"
 @echo off
@@ -67,8 +71,14 @@ cd /d %~dp0
 if not exist .env (
   copy .env.example .env >nul
 )
-echo Starting server at http://127.0.0.1:8000
-start "" http://127.0.0.1:8000
+set "HOST=127.0.0.1"
+set "PORT=8000"
+for /f "usebackq tokens=1,* delims==" %%A in (".env") do (
+  if /i "%%A"=="HOST" set "HOST=%%B"
+  if /i "%%A"=="PORT" set "PORT=%%B"
+)
+echo Starting server at http://%HOST%:%PORT%
+start "" http://%HOST%:%PORT%
 $OutName.exe
 if errorlevel 1 (
   echo.

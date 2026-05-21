@@ -26,7 +26,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_exe.ps1
    - `OPENAI_MODEL`
    - `OPENAI_IMAGE_MODEL`
 3. 双击 `start.bat`。
-4. 浏览器访问 `http://127.0.0.1:8000`。
+4. 浏览器访问 `http://127.0.0.1:<PORT>`。
 
 ## 说明
 - 数据库默认是同目录下 `chat.db`，便于便携。
