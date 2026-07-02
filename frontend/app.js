@@ -26,7 +26,7 @@ const state = {
     n: 1,
   },
   chatModel: "gpt-5.4",
-  chatModelOptions: ["gpt-5.4", "gpt-5.4-mini", "gpt-4o-mini"],
+  chatModelOptions: ["gpt-5.4", "gpt-5.4-mini", "gpt-5.5"],
   autoScrollLockedToBottom: true,
   draftsByConversation: {},
   runStateByConversation: {},
@@ -352,7 +352,7 @@ function syncSidebarUI() {
 }
 
 function renderChatModelOptions(options, defaultModel) {
-  const fallback = ["gpt-5.4", "gpt-5.4-mini", "gpt-4o-mini"];
+  const fallback = ["gpt-5.4", "gpt-5.4-mini", "gpt-5.5"];
   const list = Array.isArray(options) && options.length ? options : fallback;
   state.chatModelOptions = list;
   el.chatModelSelect.innerHTML = "";

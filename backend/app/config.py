@@ -41,16 +41,16 @@ class Settings:
     openai_image_api_key = os.getenv("OPENAI_IMAGE_API_KEY", openai_api_key)
     openai_base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
     openai_image_base_url = os.getenv("OPENAI_IMAGE_BASE_URL", openai_base_url)
-    openai_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    openai_model = os.getenv("OPENAI_MODEL", "gpt-5.4")
     chat_model_options = _as_csv_list(
         os.getenv("CHAT_MODEL_OPTIONS"),
-        ["gpt-5.4", "gpt-5.4-mini", "gpt-4o-mini"],
+        ["gpt-5.4", "gpt-5.4-mini", "gpt-5.5"],
     )
     openai_image_model = os.getenv("OPENAI_IMAGE_MODEL", "gpt-image-2")
     system_prompt = os.getenv("SYSTEM_PROMPT", "You are a helpful multimodal assistant.")
     database_path = os.getenv("DATABASE_PATH", str(runtime_root / "chat.db"))
     host = os.getenv("HOST", "127.0.0.1")
-    port = int(os.getenv("PORT", "8000"))
+    port = int(os.getenv("PORT", "56789"))
 
     auto_memory_enabled = _as_bool(os.getenv("AUTO_MEMORY_ENABLED", "true"), True)
     auto_memory_max_items = int(os.getenv("AUTO_MEMORY_MAX_ITEMS", "3"))
