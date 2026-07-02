@@ -1,0 +1,39 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Local IDE and tool state
+.idea/
+.vscode/
+.codex/
+.agents/
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Runtime data
+chat.db
+*.log
+
+# Build and release artifacts
+build/
+dist/
+release/
+*.spec
+
+# OS noise
+.DS_Store
+Thumbs.db
+Desktop.ini
